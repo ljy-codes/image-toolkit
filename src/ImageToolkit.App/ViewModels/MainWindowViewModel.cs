@@ -857,17 +857,19 @@ public sealed partial class MainWindowViewModel : ObservableObject
         var repairedPathCount = 0;
         var configuration = package.Configuration with
         {
-            Processing = NormalizeOutputPath(
-                package.Configuration.Processing,
-                ref repairedPathCount)
+            Processing = BackgroundRemovalModeCompatibility.Normalize(
+                NormalizeOutputPath(
+                    package.Configuration.Processing,
+                    ref repairedPathCount))
         };
         var presets = package.Presets
             .Select(preset => preset with
             {
                 Name = preset.Name.Trim(),
-                Request = NormalizeOutputPath(
-                    preset.Request,
-                    ref repairedPathCount)
+                Request = BackgroundRemovalModeCompatibility.Normalize(
+                    NormalizeOutputPath(
+                        preset.Request,
+                        ref repairedPathCount))
             })
             .ToArray();
         return new NormalizedConfigurationPackage(

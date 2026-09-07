@@ -312,7 +312,7 @@ public sealed class LocalAiModelManager : IAiModelManager
     private static string GetHashPath(string modelPath) => modelPath + ".sha256";
 
     private static InvalidDataException CreateUnsupportedLocalModelException() =>
-        new("所选文件不是当前版本支持的 BiRefNet 人像或通用模型。");
+        new("所选文件不是当前版本支持的 BiRefNet HR Matting 模型。");
 
     private static async Task ValidateModelFileAsync(
         string path,

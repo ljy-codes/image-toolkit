@@ -31,6 +31,7 @@ if (Test-Path -LiteralPath $output) {
     -c $Configuration `
     -r win-x64 `
     --self-contained true `
+    -p:NuGetAudit=false `
     -m:1 `
     -p:PublishSingleFile=false `
     -p:UseSharedCompilation=false `

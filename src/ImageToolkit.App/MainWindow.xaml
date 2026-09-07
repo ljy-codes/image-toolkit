@@ -563,10 +563,10 @@
                                 ItemsSource="{Binding Settings.BackgroundRemovalModes}"
                                 SelectedValue="{Binding Settings.BackgroundRemovalMode}"
                                 SelectedValuePath="Value" />
-                            <TextBlock Margin="0,10,0,4" FontWeight="SemiBold" Text="BiRefNet 高精度人像模型" />
+                            <TextBlock Margin="0,10,0,4" FontWeight="SemiBold" Text="BiRefNet HR Matting 高精度模型" />
                             <TextBlock
                                 Style="{StaticResource SecondaryText}"
-                                Text="{Binding AiBackgroundRemoval.PortraitStatus}" />
+                                Text="{Binding AiBackgroundRemoval.ModelStatus}" />
                             <Grid Margin="0,7,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -574,29 +574,11 @@
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <Button
-                                    Command="{Binding AiBackgroundRemoval.InstallPortraitCommand}"
+                                    Command="{Binding AiBackgroundRemoval.InstallModelCommand}"
                                     Content="安装 / 重装" />
                                 <Button
                                     Grid.Column="2"
-                                    Command="{Binding AiBackgroundRemoval.RemovePortraitCommand}"
-                                    Content="删除" />
-                            </Grid>
-                            <TextBlock Margin="0,12,0,4" FontWeight="SemiBold" Text="BiRefNet 高精度通用模型" />
-                            <TextBlock
-                                Style="{StaticResource SecondaryText}"
-                                Text="{Binding AiBackgroundRemoval.GeneralStatus}" />
-                            <Grid Margin="0,7,0,0">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="8" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <Button
-                                    Command="{Binding AiBackgroundRemoval.InstallGeneralCommand}"
-                                    Content="安装 / 重装" />
-                                <Button
-                                    Grid.Column="2"
-                                    Command="{Binding AiBackgroundRemoval.RemoveGeneralCommand}"
+                                    Command="{Binding AiBackgroundRemoval.RemoveModelCommand}"
                                     Content="删除" />
                             </Grid>
                             <Button

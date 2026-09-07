@@ -73,6 +73,29 @@ public sealed class JsonConfigurationPackageServiceTests : IDisposable
         Assert.Contains("缺少应用配置", exception.Message);
     }
 
+    [Fact]
+    public async Task Numeric_enum_value_is_rejected()
+    {
+        var service = new JsonConfigurationPackageService();
+        var package = ConfigurationPackage.Create(
+            AppConfiguration.Default,
+            [],
+            new DateTimeOffset(2026, 9, 7, 10, 30, 0, TimeSpan.FromHours(8)));
+        await service.ExportAsync(PackagePath, package, CancellationToken.None);
+        var json = await File.ReadAllTextAsync(PackagePath);
+        await File.WriteAllTextAsync(
+            PackagePath,
+            json.Replace(
+                "\"mode\": \"disabled\"",
+                "\"mode\": 999",
+                StringComparison.Ordinal));
+
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(
+            () => service.ImportAsync(PackagePath, CancellationToken.None));
+
+        Assert.Contains("无法读取", exception.Message);
+    }
+
     [Theory]
     [InlineData("""{"schemaVersion":1,"productName":"苏影枢","exportedAt":"2026-09-03T10:30:00+08:00","configuration":{"workerCount":0,"theme":"Dark","includeSubdirectories":false},"presets":[]}""", "缺少处理参数")]
     [InlineData("""{"schemaVersion":1,"productName":"苏影枢","exportedAt":"2026-09-03T10:30:00+08:00","configuration":{"processing":{"compression":{},"resize":{},"aspectRatio":{},"aiBackgroundRemoval":{},"background":{},"metadata":{},"output":{}},"workerCount":0,"theme":"Dark","includeSubdirectories":false},"presets":[null]}""", "空项目")]

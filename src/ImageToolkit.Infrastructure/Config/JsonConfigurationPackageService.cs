@@ -22,7 +22,12 @@ public sealed class JsonConfigurationPackageService : IConfigurationPackageServi
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true,
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
+        Converters =
+        {
+            new JsonStringEnumConverter(
+                JsonNamingPolicy.CamelCase,
+                allowIntegerValues: false)
+        }
     };
 
     public async Task ExportAsync(

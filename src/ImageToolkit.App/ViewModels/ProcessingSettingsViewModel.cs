@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ImageToolkit.App.Models;
+using ImageToolkit.App.Services;
 using ImageToolkit.Domain.Enums;
 using ImageToolkit.Domain.Models;
 
@@ -52,9 +53,7 @@ public sealed partial class ProcessingSettingsViewModel : ObservableObject
     public IReadOnlyList<ChoiceOption<BackgroundRemovalMode>> BackgroundRemovalModes { get; } =
     [
         new(BackgroundRemovalMode.Disabled, "关闭"),
-        new(BackgroundRemovalMode.Automatic, "自动（高精度通用）"),
-        new(BackgroundRemovalMode.Portrait, "高精度人像"),
-        new(BackgroundRemovalMode.GeneralObject, "高精度通用主体")
+        new(BackgroundRemovalMode.Automatic, "高精度 AI 抠图")
     ];
 
     [ObservableProperty]
@@ -142,9 +141,9 @@ public sealed partial class ProcessingSettingsViewModel : ObservableObject
         RatioWidth = request.AspectRatio.RatioWidth;
         RatioHeight = request.AspectRatio.RatioHeight;
         CropAnchor = request.AspectRatio.CropAnchor;
-        BackgroundRemovalMode =
+        BackgroundRemovalMode = BackgroundRemovalModeCompatibility.Normalize(
             request.AiBackgroundRemoval?.Mode ??
-            Domain.Enums.BackgroundRemovalMode.Disabled;
+            Domain.Enums.BackgroundRemovalMode.Disabled);
         BackgroundMode = request.Background.Mode;
         CustomBackgroundColor = request.Background.CustomColor;
         PreserveExif = request.Metadata.PreserveExif;
@@ -186,7 +185,8 @@ public sealed partial class ProcessingSettingsViewModel : ObservableObject
             },
             AiBackgroundRemoval = defaults.AiBackgroundRemoval with
             {
-                Mode = BackgroundRemovalMode
+                Mode = BackgroundRemovalModeCompatibility.Normalize(
+                    BackgroundRemovalMode)
             },
             Background = defaults.Background with
             {

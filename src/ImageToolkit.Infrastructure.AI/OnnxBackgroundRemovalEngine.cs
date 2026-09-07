@@ -11,7 +11,6 @@ public sealed class OnnxBackgroundRemovalEngine :
     IBackgroundRemovalEngine,
     IDisposable
 {
-    private const int FallbackInputSize = 320;
     private readonly IAiModelManager _modelManager;
     private readonly SemaphoreSlim _inferenceGate = new(1, 1);
     private readonly ConcurrentDictionary<string, InferenceSession> _sessions =
@@ -34,11 +33,8 @@ public sealed class OnnxBackgroundRemovalEngine :
             return;
         }
 
-        var modelId = mode == BackgroundRemovalMode.Portrait
-            ? AiModelManifest.PortraitModelId
-            : AiModelManifest.GeneralModelId;
         var modelPath = await _modelManager.GetModelPathAsync(
-            modelId,
+            AiModelManifest.HrMattingModelId,
             cancellationToken).ConfigureAwait(false);
 
         await _inferenceGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -47,7 +43,11 @@ public sealed class OnnxBackgroundRemovalEngine :
             using var image = new MagickImage(input);
             var session = _sessions.GetOrAdd(
                 modelPath,
-                static path => new InferenceSession(path));
+                static path =>
+                {
+                    using var options = CreateSessionOptions();
+                    return new InferenceSession(path, options);
+                });
             var inputName = session.InputMetadata.Keys.First();
             var (inputWidth, inputHeight) = ResolveInputSize(
                 session.InputMetadata[inputName].Dimensions);
@@ -56,11 +56,28 @@ public sealed class OnnxBackgroundRemovalEngine :
             [
                 NamedOnnxValue.CreateFromTensor(inputName, tensor)
             ]);
-            var maskTensor = results.First().AsTensor<float>();
+            var outputName = ResolveOutputName(
+                results.Select(result => result.Name).ToArray());
+            var maskTensor = results
+                .Single(result =>
+                    string.Equals(
+                        result.Name,
+                        outputName,
+                        StringComparison.OrdinalIgnoreCase))
+                .AsTensor<float>();
             ApplyMask(image, maskTensor);
             image.Format = MagickFormat.Png;
             image.Write(output);
             await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OutOfMemoryException exception)
+        {
+            throw CreateMemoryException(exception);
+        }
+        catch (OnnxRuntimeException exception)
+            when (IsMemoryAllocationFailure(exception.Message))
+        {
+            throw CreateMemoryException(exception);
         }
         finally
         {
@@ -82,16 +99,64 @@ public sealed class OnnxBackgroundRemovalEngine :
     private static (int Width, int Height) ResolveInputSize(
         IReadOnlyList<int> dimensions)
     {
-        if (dimensions.Count < 2)
+        if (dimensions.Count != 4 ||
+            dimensions[0] != 1 ||
+            dimensions[1] != 3 ||
+            dimensions[2] <= 0 ||
+            dimensions[3] <= 0)
         {
-            return (FallbackInputSize, FallbackInputSize);
+            throw new InvalidDataException(
+                "AI 模型输入必须是 float32[1,3,H,W] NCHW RGB 张量。");
         }
 
         var height = dimensions[^2];
         var width = dimensions[^1];
-        return width > 0 && height > 0
-            ? (width, height)
-            : (FallbackInputSize, FallbackInputSize);
+        return (width, height);
+    }
+
+    private static SessionOptions CreateSessionOptions() =>
+        new()
+        {
+            EnableCpuMemArena = false,
+            EnableMemoryPattern = false,
+            ExecutionMode = ExecutionMode.ORT_SEQUENTIAL
+        };
+
+    private static bool IsMemoryAllocationFailure(string message) =>
+        message.Contains("allocate memory", StringComparison.OrdinalIgnoreCase) ||
+        message.Contains("memory allocation", StringComparison.OrdinalIgnoreCase) ||
+        message.Contains("out of memory", StringComparison.OrdinalIgnoreCase) ||
+        message.Contains("not enough memory", StringComparison.OrdinalIgnoreCase) ||
+        message.Contains("bad_alloc", StringComparison.OrdinalIgnoreCase) ||
+        message.Contains("BFCArena", StringComparison.OrdinalIgnoreCase);
+
+    private static InvalidOperationException CreateMemoryException(
+        Exception exception) =>
+        new(
+            "BiRefNet HR Matting 推理内存不足。" +
+            "建议至少 16 GB 内存，推荐 32 GB，并关闭其他占用大量内存的程序后重试。",
+            exception);
+
+    private static string ResolveOutputName(
+        IReadOnlyCollection<string> outputNames)
+    {
+        var alphaName = outputNames.FirstOrDefault(
+            name => string.Equals(
+                name,
+                "alpha",
+                StringComparison.OrdinalIgnoreCase));
+        if (alphaName is not null)
+        {
+            return alphaName;
+        }
+
+        if (outputNames.Count == 1)
+        {
+            return outputNames.Single();
+        }
+
+        throw new InvalidDataException(
+            "AI 模型包含多个输出且没有名为 alpha 的输出，无法确定遮罩。");
     }
 
     private static DenseTensor<float> CreateInputTensor(
@@ -137,53 +202,40 @@ public sealed class OnnxBackgroundRemovalEngine :
 
     private static void ApplyMask(MagickImage image, Tensor<float> tensor)
     {
-        var values = tensor.ToArray();
-        if (tensor.Dimensions.Length < 2)
+        if (tensor.Dimensions.Length != 4 ||
+            tensor.Dimensions[0] != 1 ||
+            tensor.Dimensions[1] != 1)
         {
-            throw new InvalidDataException("AI 模型输出的遮罩维度不正确。");
+            throw new InvalidDataException(
+                "AI 模型输出必须是 float32[1,1,H,W] alpha 张量。");
         }
 
         var maskHeight = tensor.Dimensions[^2];
         var maskWidth = tensor.Dimensions[^1];
+        if (maskWidth <= 0 || maskHeight <= 0)
+        {
+            throw new InvalidDataException("AI 模型输出的遮罩尺寸不正确。");
+        }
+
         var planeSize = maskWidth * maskHeight;
-        if (values.Length < planeSize)
+        var values = tensor.ToArray();
+        if (values.Length != planeSize)
         {
             throw new InvalidDataException("AI 模型输出的遮罩尺寸不正确。");
         }
 
         var probabilities = new float[planeSize];
-        var requiresSigmoid = values
-            .Take(planeSize)
-            .Any(value => value is < 0f or > 1f);
         for (var index = 0; index < planeSize; index++)
         {
-            probabilities[index] = requiresSigmoid
-                ? 1f / (1f + MathF.Exp(-values[index]))
-                : values[index];
-        }
+            var value = values[index];
+            if (!float.IsFinite(value))
+            {
+                throw new InvalidDataException(
+                    "AI 模型输出包含 NaN 或 Infinity，无法生成有效 alpha。");
+            }
 
-        var minimum = probabilities.Min();
-        var maximum = probabilities.Max();
-        var range = Math.Max(0.000001f, maximum - minimum);
-        for (var index = 0; index < planeSize; index++)
-        {
-            probabilities[index] = Math.Clamp(
-                (probabilities[index] - minimum) / range,
-                0f,
-                1f);
+            probabilities[index] = Math.Clamp(value, 0f, 1f);
         }
-
-        RemoveSmallComponents(
-            probabilities,
-            maskWidth,
-            maskHeight,
-            foreground: true);
-        RemoveSmallComponents(
-            probabilities,
-            maskWidth,
-            maskHeight,
-            foreground: false);
-        ValidateMaskQuality(probabilities);
 
         var maskBytes = new byte[planeSize * 3];
         for (var index = 0; index < planeSize; index++)
@@ -210,29 +262,6 @@ public sealed class OnnxBackgroundRemovalEngine :
         image.Alpha(AlphaOption.Activate);
         image.Composite(mask, CompositeOperator.CopyAlpha);
         DecontaminateSoftEdges(image);
-    }
-
-    private static void ValidateMaskQuality(float[] mask)
-    {
-        const double minimumConfidentRatio = 0.005d;
-        var confidentForeground = mask.Count(value => value >= 0.94f);
-        var confidentBackground = mask.Count(value => value <= 0.06f);
-        var foregroundRatio = confidentForeground / (double)mask.Length;
-        var backgroundRatio = confidentBackground / (double)mask.Length;
-
-        if (foregroundRatio < minimumConfidentRatio)
-        {
-            throw new InvalidDataException(
-                "AI 抠图未识别到明确主体，图片可能是全景、纹理图或主体过于分散。" +
-                "请改用主体更明确的图片，或关闭 AI 抠图。");
-        }
-
-        if (backgroundRatio < minimumConfidentRatio)
-        {
-            throw new InvalidDataException(
-                "AI 抠图未识别到可移除背景，图片可能被主体完全占满。" +
-                "请改用主体与背景区分更明显的图片，或关闭 AI 抠图。");
-        }
     }
 
     private static void DecontaminateSoftEdges(MagickImage image)
@@ -308,70 +337,4 @@ public sealed class OnnxBackgroundRemovalEngine :
         pixels.SetByteArea(0, 0, (uint)width, (uint)height, result);
     }
 
-    private static void RemoveSmallComponents(
-        float[] mask,
-        int width,
-        int height,
-        bool foreground)
-    {
-        var visited = new bool[mask.Length];
-        var queue = new Queue<int>();
-        var component = new List<int>();
-        var minimumArea = Math.Max(4, mask.Length / 10_000);
-
-        for (var start = 0; start < mask.Length; start++)
-        {
-            if (visited[start] || !Matches(mask[start], foreground))
-            {
-                continue;
-            }
-
-            queue.Clear();
-            component.Clear();
-            queue.Enqueue(start);
-            visited[start] = true;
-            var touchesBorder = false;
-
-            while (queue.Count > 0)
-            {
-                var index = queue.Dequeue();
-                component.Add(index);
-                var x = index % width;
-                var y = index / width;
-                touchesBorder |= x == 0 || y == 0 || x == width - 1 || y == height - 1;
-
-                VisitNeighbor(index - 1, x > 0);
-                VisitNeighbor(index + 1, x < width - 1);
-                VisitNeighbor(index - width, y > 0);
-                VisitNeighbor(index + width, y < height - 1);
-            }
-
-            var shouldReplace = component.Count < minimumArea &&
-                (foreground || !touchesBorder);
-            if (shouldReplace)
-            {
-                var replacement = foreground ? 0f : 1f;
-                foreach (var index in component)
-                {
-                    mask[index] = replacement;
-                }
-            }
-        }
-
-        return;
-
-        void VisitNeighbor(int index, bool isValid)
-        {
-            if (!isValid || visited[index] || !Matches(mask[index], foreground))
-            {
-                return;
-            }
-
-            visited[index] = true;
-            queue.Enqueue(index);
-        }
-    }
-
-    private static bool Matches(float value, bool foreground) =>
-        foreground ? value >= 0.5f : value <= 0.92f;
 }

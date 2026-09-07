@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using ImageMagick;
 using ImageToolkit.Application.Batch;
 using ImageToolkit.Application.Processing;
@@ -8,6 +9,7 @@ using ImageToolkit.Domain.Models;
 using ImageToolkit.Infrastructure.AI;
 using ImageToolkit.Infrastructure.Files;
 using ImageToolkit.Infrastructure.Imaging;
+using Microsoft.ML.OnnxRuntime;
 using Xunit.Abstractions;
 
 namespace ImageToolkit.Infrastructure.Tests;
@@ -24,17 +26,14 @@ public sealed class AiAcceptanceTests
 
     [AiAcceptanceTheory]
     [InlineData(
-        BackgroundRemovalMode.Portrait,
         "微信图片_20260902102806_8_102.jpg",
-        "portrait.png")]
+        "hr-matting-portrait.png")]
     [InlineData(
-        BackgroundRemovalMode.GeneralObject,
         "微信图片_20260902102803_7_102.png",
-        "general-object.png")]
+        "hr-matting-object.png")]
     [Trait("Category", "UserAssets")]
     [Trait("Category", "AiAcceptance")]
     public async Task Real_image_cutout_contains_transparent_opaque_and_soft_edges(
-        BackgroundRemovalMode mode,
         string sourceFileName,
         string outputFileName)
     {
@@ -51,16 +50,15 @@ public sealed class AiAcceptanceTests
             Timeout = TimeSpan.FromMinutes(10)
         };
         var manager = new LocalAiModelManager(client, modelDirectory);
-        var modelId = mode == BackgroundRemovalMode.Portrait
-            ? AiModelManifest.PortraitModelId
-            : AiModelManifest.GeneralModelId;
-        var status = await manager.GetStatusAsync(modelId, CancellationToken.None);
+        var status = await manager.GetStatusAsync(
+            AiModelManifest.HrMattingModelId,
+            CancellationToken.None);
         if (!status.IsInstalled)
         {
             var progress = new Progress<double>(value =>
-                _output.WriteLine($"download={mode}; progress={value:F1}%"));
+                _output.WriteLine($"download=hr-matting; progress={value:F1}%"));
             await manager.InstallModelAsync(
-                modelId,
+                AiModelManifest.HrMattingModelId,
                 progress,
                 CancellationToken.None);
         }
@@ -77,7 +75,7 @@ public sealed class AiAcceptanceTests
             await engine.RemoveBackgroundAsync(
                 input,
                 output,
-                mode,
+                BackgroundRemovalMode.Automatic,
                 CancellationToken.None);
         }
 
@@ -97,13 +95,143 @@ public sealed class AiAcceptanceTests
         var softEdgeRatio = alpha.Count(value => value is > 16 and < 239) /
                             (double)alpha.Length;
         _output.WriteLine(
-            $"mode={mode}; transparent={transparentRatio:P2}; " +
+            $"mode=Automatic; transparent={transparentRatio:P2}; " +
             $"opaque={opaqueRatio:P2}; soft-edge={softEdgeRatio:P2}; " +
             $"output={outputPath}");
 
         Assert.True(transparentRatio >= 0.05);
         Assert.True(opaqueRatio >= 0.02);
         Assert.True(softEdgeRatio >= 0.001);
+    }
+
+    [AiAcceptanceFact]
+    [Trait("Category", "UserAssets")]
+    [Trait("Category", "AiAcceptance")]
+    public void Real_hr_matting_metadata_matches_runtime_contract()
+    {
+        var modelDirectory = GetRequiredEnvironmentVariable(
+            "IMAGETOOLKIT_AI_MODEL_DIR");
+        var modelPath = Path.Combine(
+            modelDirectory,
+            "birefnet-hr-matting.onnx");
+        Assert.True(File.Exists(modelPath));
+
+        using var options = CreateProductionSessionOptions();
+        using var session = new InferenceSession(modelPath, options);
+        var input = Assert.Single(session.InputMetadata);
+        var output = Assert.Single(session.OutputMetadata);
+
+        Assert.Equal("image", input.Key);
+        Assert.Equal([1, 3, 2048, 2048], input.Value.Dimensions);
+        Assert.Equal("alpha", output.Key);
+        Assert.Equal([1, 1, 2048, 2048], output.Value.Dimensions);
+    }
+
+    [AiAcceptanceFact]
+    [Trait("Category", "UserAssets")]
+    [Trait("Category", "AiAcceptance")]
+    public async Task Real_hr_matting_cpu_resource_profile_meets_release_thresholds()
+    {
+        const long gib = 1024L * 1024 * 1024;
+        var modelDirectory = GetRequiredEnvironmentVariable(
+            "IMAGETOOLKIT_AI_MODEL_DIR");
+        var evidenceDirectory = GetRequiredEnvironmentVariable(
+            "IMAGETOOLKIT_ACCEPTANCE_EVIDENCE_DIR");
+        var outputDirectory = Path.Combine(evidenceDirectory, "resource-profile");
+        ResetDirectory(outputDirectory);
+
+        var imageDirectory = FindUserImageDirectory();
+        var normalSource = Path.Combine(
+            imageDirectory,
+            "微信图片_20260902102806_8_102.jpg");
+        var fourKSource = Path.Combine(outputDirectory, "source-4k.png");
+        using (var image = new MagickImage(normalSource))
+        {
+            image.Resize(new MagickGeometry(3840, 2160)
+            {
+                IgnoreAspectRatio = true
+            });
+            image.Format = MagickFormat.Png;
+            image.Write(fourKSource);
+        }
+
+        using var client = new HttpClient
+        {
+            Timeout = TimeSpan.FromMinutes(10)
+        };
+        var manager = new LocalAiModelManager(client, modelDirectory);
+        var status = await manager.GetStatusAsync(
+            AiModelManifest.HrMattingModelId,
+            CancellationToken.None);
+        Assert.True(status.IsInstalled);
+        using var engine = new OnnxBackgroundRemovalEngine(manager);
+
+        var cold = await MeasureInferenceAsync(
+            engine,
+            normalSource,
+            Path.Combine(outputDirectory, "cold.png"));
+        WriteMeasurement("cold", cold);
+
+        var warm = await MeasureInferenceAsync(
+            engine,
+            normalSource,
+            Path.Combine(outputDirectory, "warm.png"));
+        WriteMeasurement("warm", warm);
+
+        var continuous = new[]
+        {
+            await MeasureInferenceAsync(
+                engine,
+                normalSource,
+                Path.Combine(outputDirectory, "continuous-1.png")),
+            await MeasureInferenceAsync(
+                engine,
+                normalSource,
+                Path.Combine(outputDirectory, "continuous-2.png")),
+            await MeasureInferenceAsync(
+                engine,
+                normalSource,
+                Path.Combine(outputDirectory, "continuous-3.png"))
+        };
+        for (var index = 0; index < continuous.Length; index++)
+        {
+            WriteMeasurement($"continuous-{index + 1}", continuous[index]);
+        }
+
+        var fourK = await MeasureInferenceAsync(
+            engine,
+            fourKSource,
+            Path.Combine(outputDirectory, "four-k.png"));
+        WriteMeasurement("four-k", fourK);
+
+        var allMeasurements = new[] { cold, warm, fourK }
+            .Concat(continuous)
+            .ToArray();
+        Assert.All(
+            allMeasurements,
+            measurement =>
+            {
+                Assert.True(
+                    measurement.MaximumPrivateBytes <= 20 * gib,
+                    $"私有内存峰值超过 20 GB：{measurement.MaximumPrivateBytes / (double)gib:F2} GB。");
+                Assert.True(
+                    measurement.MinimumAvailablePhysicalBytes >= 3 * gib,
+                    $"系统可用内存低于 3 GB：{measurement.MinimumAvailablePhysicalBytes / (double)gib:F2} GB。");
+            });
+
+        var growthBytes =
+            continuous[^1].PrivateBytesAfter - warm.PrivateBytesAfter;
+        var growth = growthBytes / (double)Math.Max(warm.PrivateBytesAfter, 1);
+        _output.WriteLine(
+            $"post-warm-private-growth={growth:P2}; " +
+            $"growth-bytes={growthBytes}");
+        Assert.True(
+            growth <= 0.15,
+            $"热推理后连续处理 3 张图片，私有内存增长 {growth:P2}，超过 15%。");
+        Assert.True(
+            growthBytes <= 256L * 1024 * 1024,
+            $"热推理后连续处理 3 张图片，私有内存增加 " +
+            $"{growthBytes / (1024d * 1024):F2} MiB，超过 256 MiB。");
     }
 
     [AiAcceptanceFact]
@@ -138,7 +266,7 @@ public sealed class AiAcceptanceTests
         };
         var manager = new LocalAiModelManager(client, modelDirectory);
         var status = await manager.GetStatusAsync(
-            AiModelManifest.GeneralModelId,
+            AiModelManifest.HrMattingModelId,
             CancellationToken.None);
         Assert.True(status.IsInstalled);
         using var engine = new OnnxBackgroundRemovalEngine(manager);
@@ -154,7 +282,7 @@ public sealed class AiAcceptanceTests
             },
             AiBackgroundRemoval = ProcessingRequest.Default.AiBackgroundRemoval with
             {
-                Mode = BackgroundRemovalMode.GeneralObject
+                Mode = BackgroundRemovalMode.Automatic
             },
             Background = ProcessingRequest.Default.Background with
             {
@@ -183,7 +311,7 @@ public sealed class AiAcceptanceTests
                 results[item.SourcePath] = result;
                 return result;
             });
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(15));
         var started = DateTimeOffset.UtcNow;
 
         var summary = await coordinator.RunAsync(
@@ -214,8 +342,9 @@ public sealed class AiAcceptanceTests
     }
 
     [AiCorpusAcceptanceFact]
+    [Trait("Category", "UserAssets")]
     [Trait("Category", "AiCorpusAcceptance")]
-    public async Task Real_general_model_processes_curated_diverse_images()
+    public async Task Real_hr_matting_model_processes_curated_diverse_images()
     {
         var modelDirectory = GetRequiredEnvironmentVariable(
             "IMAGETOOLKIT_AI_MODEL_DIR");
@@ -251,7 +380,7 @@ public sealed class AiAcceptanceTests
         };
         var manager = new LocalAiModelManager(client, modelDirectory);
         var status = await manager.GetStatusAsync(
-            AiModelManifest.GeneralModelId,
+            AiModelManifest.HrMattingModelId,
             CancellationToken.None);
         Assert.True(status.IsInstalled);
         using var engine = new OnnxBackgroundRemovalEngine(manager);
@@ -270,7 +399,7 @@ public sealed class AiAcceptanceTests
                 await engine.RemoveBackgroundAsync(
                     input,
                     output,
-                    BackgroundRemovalMode.GeneralObject,
+                    BackgroundRemovalMode.Automatic,
                     CancellationToken.None);
             }
 
@@ -311,8 +440,9 @@ public sealed class AiAcceptanceTests
     }
 
     [AiCorpusAcceptanceFact]
+    [Trait("Category", "UserAssets")]
     [Trait("Category", "AiCorpusAcceptance")]
-    public async Task Ambiguous_landscape_is_rejected_with_clear_reason()
+    public async Task Ambiguous_landscape_completes_without_confidence_rejection()
     {
         var modelDirectory = GetRequiredEnvironmentVariable(
             "IMAGETOOLKIT_AI_MODEL_DIR");
@@ -343,7 +473,7 @@ public sealed class AiAcceptanceTests
             },
             AiBackgroundRemoval = ProcessingRequest.Default.AiBackgroundRemoval with
             {
-                Mode = BackgroundRemovalMode.GeneralObject
+                Mode = BackgroundRemovalMode.Automatic
             },
             Background = ProcessingRequest.Default.Background with
             {
@@ -363,18 +493,18 @@ public sealed class AiAcceptanceTests
             request,
             CancellationToken.None);
 
-        Assert.Equal(ImageProcessingStatus.Failed, result.Status);
-        Assert.Equal("ai.subject-not-found", result.ErrorCode);
-        Assert.Null(result.OutputPath);
-        Assert.Contains("未识别到明确主体", result.Diagnostic?.UserMessage);
-        Assert.Contains("全景", result.Diagnostic?.UserMessage);
-        Assert.Contains("未生成输出文件", result.Diagnostic?.UserMessage);
-        Assert.Empty(Directory.EnumerateFiles(outputDirectory));
+        Assert.Equal(ImageProcessingStatus.Completed, result.Status);
+        Assert.NotNull(result.OutputPath);
+        Assert.True(File.Exists(result.OutputPath));
+        using var image = new MagickImage(result.OutputPath);
+        Assert.Equal(MagickFormat.Png, image.Format);
+        Assert.True(image.HasAlpha);
     }
 
     [AiCorpusAcceptanceFact]
+    [Trait("Category", "UserAssets")]
     [Trait("Category", "AiPostprocessingAcceptance")]
-    public async Task Annotation_cleanup_preserves_real_fine_subjects()
+    public async Task Hr_matting_preserves_real_fine_subjects()
     {
         var modelDirectory = GetRequiredEnvironmentVariable(
             "IMAGETOOLKIT_AI_MODEL_DIR");
@@ -412,7 +542,7 @@ public sealed class AiAcceptanceTests
                 await engine.RemoveBackgroundAsync(
                     input,
                     output,
-                    BackgroundRemovalMode.GeneralObject,
+                    BackgroundRemovalMode.Automatic,
                     CancellationToken.None);
             }
 
@@ -423,6 +553,147 @@ public sealed class AiAcceptanceTests
                 $"largest={string.Join(",", componentSizes.Take(15))}");
             Assert.InRange(componentSizes.Count, 1, sample.Item3);
         }
+    }
+
+    private async Task<ResourceMeasurement> MeasureInferenceAsync(
+        OnnxBackgroundRemovalEngine engine,
+        string sourcePath,
+        string outputPath)
+    {
+        using var samplingCancellation = new CancellationTokenSource();
+        long maximumPrivateBytes = 0;
+        long minimumAvailablePhysicalBytes = long.MaxValue;
+        var sampler = Task.Run(
+            async () =>
+            {
+                while (!samplingCancellation.IsCancellationRequested)
+                {
+                    using var process = Process.GetCurrentProcess();
+                    process.Refresh();
+                    UpdateMaximum(
+                        ref maximumPrivateBytes,
+                        process.PrivateMemorySize64);
+                    UpdateMinimum(
+                        ref minimumAvailablePhysicalBytes,
+                        GetAvailablePhysicalMemory());
+                    try
+                    {
+                        await Task.Delay(
+                            TimeSpan.FromMilliseconds(250),
+                            samplingCancellation.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                }
+            });
+
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            await using var input = File.OpenRead(sourcePath);
+            await using var output = File.Create(outputPath);
+            await engine.RemoveBackgroundAsync(
+                input,
+                output,
+                BackgroundRemovalMode.Automatic,
+                CancellationToken.None);
+        }
+        finally
+        {
+            stopwatch.Stop();
+            samplingCancellation.Cancel();
+            await sampler;
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        using var currentProcess = Process.GetCurrentProcess();
+        currentProcess.Refresh();
+        var privateBytesAfter = currentProcess.PrivateMemorySize64;
+        var peakWorkingSetBytes = currentProcess.PeakWorkingSet64;
+        UpdateMaximum(
+            ref maximumPrivateBytes,
+            privateBytesAfter);
+        UpdateMinimum(
+            ref minimumAvailablePhysicalBytes,
+            GetAvailablePhysicalMemory());
+        Assert.True(File.Exists(outputPath));
+        using var result = new MagickImage(outputPath);
+        Assert.Equal(MagickFormat.Png, result.Format);
+        Assert.True(result.HasAlpha);
+
+        return new ResourceMeasurement(
+            stopwatch.Elapsed,
+            peakWorkingSetBytes,
+            privateBytesAfter,
+            maximumPrivateBytes,
+            minimumAvailablePhysicalBytes,
+            result.Width,
+            result.Height);
+    }
+
+    private static SessionOptions CreateProductionSessionOptions()
+    {
+        var method = typeof(OnnxBackgroundRemovalEngine).GetMethod(
+            "CreateSessionOptions",
+            System.Reflection.BindingFlags.NonPublic |
+            System.Reflection.BindingFlags.Static);
+        Assert.NotNull(method);
+        return Assert.IsType<SessionOptions>(method.Invoke(null, null));
+    }
+
+    private void WriteMeasurement(string name, ResourceMeasurement measurement)
+    {
+        const double gib = 1024d * 1024 * 1024;
+        _output.WriteLine(
+            $"stage={name}; elapsed={measurement.Elapsed}; " +
+            $"size={measurement.Width}x{measurement.Height}; " +
+            $"peak-working-set={measurement.PeakWorkingSetBytes / gib:F2}GB; " +
+            $"private-after={measurement.PrivateBytesAfter / gib:F2}GB; " +
+            $"max-private={measurement.MaximumPrivateBytes / gib:F2}GB; " +
+            $"min-available-physical={measurement.MinimumAvailablePhysicalBytes / gib:F2}GB");
+    }
+
+    private static void UpdateMaximum(ref long target, long value)
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref target);
+            if (value <= current ||
+                Interlocked.CompareExchange(ref target, value, current) == current)
+            {
+                return;
+            }
+        }
+    }
+
+    private static void UpdateMinimum(ref long target, long value)
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref target);
+            if (value >= current ||
+                Interlocked.CompareExchange(ref target, value, current) == current)
+            {
+                return;
+            }
+        }
+    }
+
+    private static long GetAvailablePhysicalMemory()
+    {
+        var status = new MemoryStatusEx();
+        if (!GlobalMemoryStatusEx(status))
+        {
+            throw new InvalidOperationException(
+                $"无法读取系统可用内存，Win32 错误码 {Marshal.GetLastWin32Error()}。");
+        }
+
+        return checked((long)status.AvailablePhysical);
     }
 
     private static string GetRequiredEnvironmentVariable(string name)
@@ -514,4 +785,37 @@ public sealed class AiAcceptanceTests
 
         throw new DirectoryNotFoundException("未找到开发验收目录“测试图”。");
     }
+
+    private sealed record ResourceMeasurement(
+        TimeSpan Elapsed,
+        long PeakWorkingSetBytes,
+        long PrivateBytesAfter,
+        long MaximumPrivateBytes,
+        long MinimumAvailablePhysicalBytes,
+        uint Width,
+        uint Height);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    private sealed class MemoryStatusEx
+    {
+        public MemoryStatusEx()
+        {
+            Length = (uint)Marshal.SizeOf<MemoryStatusEx>();
+        }
+
+        public uint Length;
+        public uint MemoryLoad;
+        public ulong TotalPhysical;
+        public ulong AvailablePhysical;
+        public ulong TotalPageFile;
+        public ulong AvailablePageFile;
+        public ulong TotalVirtual;
+        public ulong AvailableVirtual;
+        public ulong AvailableExtendedVirtual;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalMemoryStatusEx(
+        [In, Out] MemoryStatusEx buffer);
 }

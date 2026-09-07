@@ -6,11 +6,8 @@ namespace ImageToolkit.Infrastructure.Tests;
 
 public sealed class AiModelSmokeTests
 {
-    [Theory]
-    [InlineData(BackgroundRemovalMode.Portrait)]
-    [InlineData(BackgroundRemovalMode.GeneralObject)]
-    public async Task Installed_model_produces_transparent_png(
-        BackgroundRemovalMode mode)
+    [Fact]
+    public async Task Installed_hr_matting_model_produces_transparent_png()
     {
         var modelDirectory = Environment.GetEnvironmentVariable(
             "IMAGETOOLKIT_AI_MODEL_DIR");
@@ -37,7 +34,7 @@ public sealed class AiModelSmokeTests
         await engine.RemoveBackgroundAsync(
             input,
             output,
-            mode,
+            BackgroundRemovalMode.Automatic,
             CancellationToken.None);
 
         output.Position = 0;

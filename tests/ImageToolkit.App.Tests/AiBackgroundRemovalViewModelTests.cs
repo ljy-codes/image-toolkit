@@ -18,10 +18,12 @@ public sealed class AiBackgroundRemovalViewModelTests
             dialogs,
             new Picker());
 
-        await viewModel.InstallPortraitCommand.ExecuteAsync(null);
+        await viewModel.InstallModelCommand.ExecuteAsync(null);
 
         Assert.Empty(manager.InstalledModels);
         Assert.Contains("MB", dialogs.LastConfirmation);
+        Assert.Contains("Hugging Face", dialogs.LastConfirmation);
+        Assert.Contains("ONNX 转换", dialogs.LastConfirmation);
         Assert.Contains("图片不会上传", dialogs.LastConfirmation);
         Assert.Contains("离线", dialogs.LastConfirmation);
     }
@@ -35,7 +37,7 @@ public sealed class AiBackgroundRemovalViewModelTests
             new Dialogs(),
             new Picker());
 
-        var install = viewModel.InstallPortraitCommand.ExecuteAsync(null);
+        var install = viewModel.InstallModelCommand.ExecuteAsync(null);
         await manager.InstallStarted.Task;
 
         viewModel.CancelInstallCommand.Execute(null);
@@ -73,7 +75,7 @@ public sealed class AiBackgroundRemovalViewModelTests
 
         Assert.Equal([@"C:\Models\shared.onnx"], manager.IdentifiedPaths);
         Assert.Equal(
-            [(AiModelManifest.PortraitModelId, @"C:\Models\shared.onnx")],
+            [(AiModelManifest.HrMattingModelId, @"C:\Models\shared.onnx")],
             manager.ImportedModels);
         Assert.Contains("本地文件导入", viewModel.Notice);
     }
@@ -84,9 +86,9 @@ public sealed class AiBackgroundRemovalViewModelTests
         var manager = new ModelManager
         {
             LocalCandidate = new AiModelStatus(
-                AiModelManifest.GeneralModelId,
-                "BiRefNet 高精度通用模型",
-                928L * 1024 * 1024,
+                AiModelManifest.HrMattingModelId,
+                "BiRefNet HR Matting 高精度模型",
+                932_150_975,
                 true,
                 "MIT")
         };
@@ -99,7 +101,7 @@ public sealed class AiBackgroundRemovalViewModelTests
         await viewModel.ImportLocalModelCommand.ExecuteAsync(null);
 
         Assert.Empty(manager.ImportedModels);
-        Assert.Contains("BiRefNet 高精度通用模型", dialogs.LastConfirmation);
+        Assert.Contains("BiRefNet HR Matting 高精度模型", dialogs.LastConfirmation);
         Assert.Contains("替换", dialogs.LastConfirmation);
     }
 
@@ -109,9 +111,9 @@ public sealed class AiBackgroundRemovalViewModelTests
         var manager = new ModelManager
         {
             LocalCandidate = new AiModelStatus(
-                AiModelManifest.GeneralModelId,
-                "BiRefNet 高精度通用模型",
-                928L * 1024 * 1024,
+                AiModelManifest.HrMattingModelId,
+                "BiRefNet HR Matting 高精度模型",
+                932_150_975,
                 true,
                 "MIT")
         };
@@ -123,7 +125,7 @@ public sealed class AiBackgroundRemovalViewModelTests
         await viewModel.ImportLocalModelCommand.ExecuteAsync(null);
 
         Assert.Equal(
-            [(AiModelManifest.GeneralModelId, @"C:\Models\shared.onnx")],
+            [(AiModelManifest.HrMattingModelId, @"C:\Models\shared.onnx")],
             manager.ImportedModels);
     }
 
@@ -162,6 +164,21 @@ public sealed class AiBackgroundRemovalViewModelTests
         Assert.Contains("模拟选择失败", viewModel.Notice);
     }
 
+    [Fact]
+    public async Task Initialize_queries_only_the_single_hr_matting_model()
+    {
+        var manager = new ModelManager();
+        var viewModel = new AiBackgroundRemovalViewModel(
+            manager,
+            new Dialogs(),
+            new Picker());
+
+        await viewModel.InitializeAsync(CancellationToken.None);
+
+        Assert.Equal([AiModelManifest.HrMattingModelId], manager.StatusRequests);
+        Assert.Contains("未安装", viewModel.ModelStatus);
+    }
+
     private sealed class ModelManager : IAiModelManager
     {
         public List<string> InstalledModels { get; } = [];
@@ -169,6 +186,8 @@ public sealed class AiBackgroundRemovalViewModelTests
         public List<string> IdentifiedPaths { get; } = [];
 
         public List<(string ModelId, string SourcePath)> ImportedModels { get; } = [];
+
+        public List<string> StatusRequests { get; } = [];
 
         public TaskCompletionSource InstallStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -184,23 +203,24 @@ public sealed class AiBackgroundRemovalViewModelTests
 
         public AiModelStatus LocalCandidate { get; init; } =
             new(
-                AiModelManifest.PortraitModelId,
-                "BiRefNet 高精度人像模型",
-                928L * 1024 * 1024,
+                AiModelManifest.HrMattingModelId,
+                "BiRefNet HR Matting 高精度模型",
+                932_150_975,
                 false,
                 "MIT");
 
         public Task<AiModelStatus> GetStatusAsync(
             string modelId,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(new AiModelStatus(
+            CancellationToken cancellationToken)
+        {
+            StatusRequests.Add(modelId);
+            return Task.FromResult(new AiModelStatus(
                 modelId,
-                modelId == AiModelManifest.PortraitModelId
-                    ? "BiRefNet 高精度人像模型"
-                    : "BiRefNet 高精度通用模型",
-                928L * 1024 * 1024,
+                "BiRefNet HR Matting 高精度模型",
+                932_150_975,
                 false,
-                "Apache-2.0"));
+                "MIT"));
+        }
 
         public async Task InstallModelAsync(
             string modelId,

@@ -26,10 +26,7 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
     }
 
     [ObservableProperty]
-    private string _portraitStatus = "正在检查";
-
-    [ObservableProperty]
-    private string _generalStatus = "正在检查";
+    private string _modelStatus = "正在检查";
 
     [ObservableProperty]
     private double _downloadProgress;
@@ -44,20 +41,12 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
         RefreshAsync(cancellationToken);
 
     [RelayCommand(CanExecute = nameof(CanInstall))]
-    private Task InstallPortraitAsync() =>
-        StartInstallAsync(AiModelManifest.PortraitModelId);
-
-    [RelayCommand(CanExecute = nameof(CanInstall))]
-    private Task InstallGeneralAsync() =>
-        StartInstallAsync(AiModelManifest.GeneralModelId);
+    private Task InstallModelAsync() =>
+        StartInstallAsync(AiModelManifest.HrMattingModelId);
 
     [RelayCommand(CanExecute = nameof(CanModifyModels))]
-    private Task RemovePortraitAsync() =>
-        RemoveAsync(AiModelManifest.PortraitModelId);
-
-    [RelayCommand(CanExecute = nameof(CanModifyModels))]
-    private Task RemoveGeneralAsync() =>
-        RemoveAsync(AiModelManifest.GeneralModelId);
+    private Task RemoveModelAsync() =>
+        RemoveAsync(AiModelManifest.HrMattingModelId);
 
     [RelayCommand(CanExecute = nameof(CanInstall))]
     private Task ImportLocalModelAsync()
@@ -116,7 +105,8 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
         var confirmation =
             $"将{action}“{status.DisplayName}”。\n\n" +
             $"下载大小：约 {size:F0} MB\n" +
-            $"来源：{manifest.DownloadUri.Host} 的 rembg 发布页（{status.License}）\n" +
+            $"来源：Hugging Face 的锁定 ONNX 转换文件（{status.License}）\n" +
+            "模型：BiRefNet_HR-matting，输入分辨率 2048 × 2048\n" +
             $"保存位置：本机应用数据目录\n" +
             $"隐私：图片不会上传；安装完成后可离线使用。\n\n" +
             "是否继续？";
@@ -262,14 +252,10 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
 
     private async Task RefreshAsync(CancellationToken cancellationToken)
     {
-        var portrait = await _modelManager.GetStatusAsync(
-            AiModelManifest.PortraitModelId,
+        var model = await _modelManager.GetStatusAsync(
+            AiModelManifest.HrMattingModelId,
             cancellationToken);
-        var general = await _modelManager.GetStatusAsync(
-            AiModelManifest.GeneralModelId,
-            cancellationToken);
-        PortraitStatus = FormatStatus(portrait.IsInstalled, portrait.SizeBytes);
-        GeneralStatus = FormatStatus(general.IsInstalled, general.SizeBytes);
+        ModelStatus = FormatStatus(model.IsInstalled, model.SizeBytes);
     }
 
     private static string FormatStatus(bool installed, long sizeBytes) =>
@@ -286,11 +272,9 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
 
     partial void OnIsBusyChanged(bool value)
     {
-        InstallPortraitCommand.NotifyCanExecuteChanged();
-        InstallGeneralCommand.NotifyCanExecuteChanged();
+        InstallModelCommand.NotifyCanExecuteChanged();
         ImportLocalModelCommand.NotifyCanExecuteChanged();
-        RemovePortraitCommand.NotifyCanExecuteChanged();
-        RemoveGeneralCommand.NotifyCanExecuteChanged();
+        RemoveModelCommand.NotifyCanExecuteChanged();
         CancelInstallCommand.NotifyCanExecuteChanged();
     }
 }

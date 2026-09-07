@@ -8,6 +8,16 @@ namespace ImageToolkit.App.Tests;
 public sealed class ProcessingSettingsViewModelTests
 {
     [Fact]
+    public void Ai_cutout_modes_only_offer_disabled_and_single_hr_matting_mode()
+    {
+        var viewModel = new ProcessingSettingsViewModel();
+
+        Assert.Equal(
+            [BackgroundRemovalMode.Disabled, BackgroundRemovalMode.Automatic],
+            viewModel.BackgroundRemovalModes.Select(option => option.Value));
+    }
+
+    [Fact]
     public void Transparent_jpeg_draft_switches_to_png_with_notice()
     {
         var viewModel = new ProcessingSettingsViewModel
@@ -193,6 +203,46 @@ public sealed class ProcessingSettingsViewModelTests
         Assert.Equal(
             BackgroundRemovalMode.Disabled,
             viewModel.BackgroundRemovalMode);
+    }
+
+    [Theory]
+    [InlineData(BackgroundRemovalMode.Automatic)]
+    [InlineData(BackgroundRemovalMode.Portrait)]
+    [InlineData(BackgroundRemovalMode.GeneralObject)]
+    public void Legacy_enabled_ai_modes_are_normalized_to_single_mode(
+        BackgroundRemovalMode legacyMode)
+    {
+        var request = ProcessingRequest.Default with
+        {
+            AiBackgroundRemoval = new(legacyMode)
+        };
+        var viewModel = new ProcessingSettingsViewModel();
+
+        viewModel.Apply(request);
+        var rebuilt = viewModel.BuildRequest();
+
+        Assert.Equal(BackgroundRemovalMode.Automatic, viewModel.BackgroundRemovalMode);
+        Assert.Equal(
+            BackgroundRemovalMode.Automatic,
+            rebuilt.AiBackgroundRemoval.Mode);
+    }
+
+    [Fact]
+    public void Unknown_ai_mode_is_normalized_to_disabled()
+    {
+        var request = ProcessingRequest.Default with
+        {
+            AiBackgroundRemoval = new((BackgroundRemovalMode)999)
+        };
+        var viewModel = new ProcessingSettingsViewModel();
+
+        viewModel.Apply(request);
+        var rebuilt = viewModel.BuildRequest();
+
+        Assert.Equal(BackgroundRemovalMode.Disabled, viewModel.BackgroundRemovalMode);
+        Assert.Equal(
+            BackgroundRemovalMode.Disabled,
+            rebuilt.AiBackgroundRemoval.Mode);
     }
 
     [Fact]

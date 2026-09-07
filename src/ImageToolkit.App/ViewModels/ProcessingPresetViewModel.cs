@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using ImageToolkit.App.Services;
 using ImageToolkit.Domain.Interfaces;
 using ImageToolkit.Domain.Models;
 
@@ -52,7 +53,11 @@ public sealed partial class ProcessingPresetViewModel : ObservableObject
             if (!IsReservedName(preset.Name) &&
                 Items.All(item => !NamesEqual(item.Name, preset.Name)))
             {
-                Items.Add(preset);
+                Items.Add(preset with
+                {
+                    Request = BackgroundRemovalModeCompatibility.Normalize(
+                        preset.Request)
+                });
             }
         }
 

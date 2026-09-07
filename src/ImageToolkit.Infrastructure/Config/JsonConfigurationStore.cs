@@ -11,7 +11,12 @@ public sealed class JsonConfigurationStore : IConfigurationStore<AppConfiguratio
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true,
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
+        Converters =
+        {
+            new JsonStringEnumConverter(
+                JsonNamingPolicy.CamelCase,
+                allowIntegerValues: false)
+        }
     };
 
     private readonly string _configurationPath;

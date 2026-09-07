@@ -10,6 +10,25 @@ public sealed class LocalAiModelManagerTests : IDisposable
         Path.Combine(Path.GetTempPath(), "ImageToolkitTests", Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public void Defaults_expose_only_the_locked_hr_matting_model()
+    {
+        var manifest = Assert.Single(AiModelManifest.Defaults);
+
+        Assert.Equal("birefnet-hr-matting", manifest.ModelId);
+        Assert.Equal("BiRefNet HR Matting 高精度模型", manifest.DisplayName);
+        Assert.Equal("birefnet-hr-matting.onnx", manifest.FileName);
+        Assert.Equal(932_150_975, manifest.SizeBytes);
+        Assert.Equal(
+            "A548A1F3307250766BEF50B174026B3CFA39A695BC1E42EC131C14FE82797FFD",
+            manifest.Sha256);
+        Assert.Equal(2048, manifest.InputWidth);
+        Assert.Equal(2048, manifest.InputHeight);
+        Assert.Contains(
+            "f409feaf70d7e18c77c20d528647d42c814e97fa",
+            manifest.DownloadUri.AbsoluteUri);
+    }
+
+    [Fact]
     public async Task Installs_verified_model_and_reports_progress()
     {
         var bytes = new byte[] { 1, 2, 3, 4, 5 };
@@ -123,6 +142,7 @@ public sealed class LocalAiModelManagerTests : IDisposable
                 CancellationToken.None));
 
         Assert.Contains("不是当前版本支持", exception.Message);
+        Assert.Contains("BiRefNet HR Matting", exception.Message);
         Assert.Equal(
             installedBytes,
             await File.ReadAllBytesAsync(

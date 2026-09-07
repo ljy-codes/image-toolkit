@@ -11,32 +11,22 @@ public sealed record AiModelManifest(
     int InputWidth,
     int InputHeight)
 {
-    public const string PortraitModelId = "birefnet-portrait";
-    public const string GeneralModelId = "birefnet-general";
+    public const string HrMattingModelId = "birefnet-hr-matting";
 
     public static IReadOnlyList<AiModelManifest> Defaults { get; } =
     [
         new(
-            PortraitModelId,
-            "BiRefNet 高精度人像模型",
+            HrMattingModelId,
+            "BiRefNet HR Matting 高精度模型",
             new Uri(
-                "https://github.com/danielgatis/rembg/releases/download/v0.0.0/BiRefNet-portrait-epoch_150.onnx"),
-            "birefnet-portrait.onnx",
-            972_666_916,
-            "1BA1C8FF5A7BBFADC8D8D13FB11D7BE793F91F23D9D466549E37A854F6668F99",
-            "BiRefNet MIT；ONNX 由 rembg 项目托管，安装包不包含模型文件",
-            1024,
-            1024),
-        new(
-            GeneralModelId,
-            "BiRefNet 高精度通用模型",
-            new Uri(
-                "https://github.com/danielgatis/rembg/releases/download/v0.0.0/BiRefNet-general-epoch_244.onnx"),
-            "birefnet-general.onnx",
-            972_666_916,
-            "58F621F00F5D756097615970A88A791584600DCF7C45B18A0A6267535A1EBD3C",
-            "BiRefNet MIT；ONNX 由 rembg 项目托管，安装包不包含模型文件",
-            1024,
-            1024)
+                "https://huggingface.co/brurpo/onnx-models/resolve/" +
+                "f409feaf70d7e18c77c20d528647d42c814e97fa/" +
+                "background-removal/birefnet-hr-matting/fp32/model.onnx?download=true"),
+            "birefnet-hr-matting.onnx",
+            932_150_975,
+            "A548A1F3307250766BEF50B174026B3CFA39A695BC1E42EC131C14FE82797FFD",
+            "BiRefNet 上游 MIT；ONNX 转换由 brurpo/onnx-models 提供，安装包不包含模型文件",
+            2048,
+            2048)
     ];
 }

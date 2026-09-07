@@ -48,6 +48,26 @@ public sealed class JsonConfigurationStoreTests : IDisposable
         Assert.Single(Directory.EnumerateFiles(_directory, "*.corrupt"));
     }
 
+    [Fact]
+    public async Task Numeric_enum_value_is_rejected_and_preserved_as_corrupt()
+    {
+        var store = CreateStore();
+        await store.SaveAsync(AppConfiguration.Default, CancellationToken.None);
+        var json = await File.ReadAllTextAsync(ConfigurationPath);
+        await File.WriteAllTextAsync(
+            ConfigurationPath,
+            json.Replace(
+                "\"mode\": \"disabled\"",
+                "\"mode\": 999",
+                StringComparison.Ordinal));
+
+        var result = await store.LoadAsync(CancellationToken.None);
+
+        Assert.Equal(AppConfiguration.Default, result);
+        Assert.False(File.Exists(ConfigurationPath));
+        Assert.Single(Directory.EnumerateFiles(_directory, "*.corrupt"));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_directory))

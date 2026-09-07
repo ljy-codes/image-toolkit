@@ -134,7 +134,7 @@ public sealed class MainWindowViewModelTests
 
         Assert.True(viewModel.StartCommand.CanExecute(null));
 
-        var install = viewModel.AiBackgroundRemoval.InstallPortraitCommand
+        var install = viewModel.AiBackgroundRemoval.InstallModelCommand
             .ExecuteAsync(null);
         await modelManager.Started.Task;
 
@@ -280,6 +280,7 @@ public sealed class MainWindowViewModelTests
             "missing");
         var importedRequest = ProcessingRequest.Default with
         {
+            AiBackgroundRemoval = new(BackgroundRemovalMode.GeneralObject),
             Output = ProcessingRequest.Default.Output with
             {
                 Mode = OutputMode.SpecificDirectory,
@@ -317,6 +318,9 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("Dark", viewModel.Appearance.Theme);
         Assert.True(viewModel.IncludeSubdirectories);
         Assert.Equal(OutputMode.SourceDirectory, viewModel.Settings.OutputMode);
+        Assert.Equal(
+            BackgroundRemovalMode.Automatic,
+            viewModel.Settings.BackgroundRemovalMode);
         Assert.Null(viewModel.Settings.OutputDirectory);
         Assert.Equal(
             "商品图",
@@ -324,6 +328,9 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(
             OutputMode.SourceDirectory,
             Assert.Single(presetStore.Saved).Request.Output.Mode);
+        Assert.Equal(
+            BackgroundRemovalMode.Automatic,
+            Assert.Single(presetStore.Saved).Request.AiBackgroundRemoval.Mode);
         Assert.Contains(
             dialogs.Messages,
             message => message.Contains("2 个指定输出目录") &&
@@ -631,7 +638,7 @@ public sealed class MainWindowViewModelTests
             string sourcePath,
             IProgress<double>? progress,
             CancellationToken cancellationToken) =>
-            GetStatusAsync("birefnet-portrait", cancellationToken);
+            GetStatusAsync(AiModelManifest.HrMattingModelId, cancellationToken);
 
         public Task ImportLocalModelAsync(
             string modelId,
@@ -679,7 +686,7 @@ public sealed class MainWindowViewModelTests
             string sourcePath,
             IProgress<double>? progress,
             CancellationToken cancellationToken) =>
-            GetStatusAsync(AiModelManifest.PortraitModelId, cancellationToken);
+            GetStatusAsync(AiModelManifest.HrMattingModelId, cancellationToken);
 
         public Task ImportLocalModelAsync(
             string modelId,

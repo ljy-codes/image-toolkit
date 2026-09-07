@@ -87,6 +87,21 @@ public sealed class MainWindowLayoutTests
         Assert.Contains(
             buttons,
             button => button.Content == "取消模型操作");
+        Assert.Single(
+            buttons,
+            button =>
+                button.Command ==
+                "{Binding AiBackgroundRemoval.InstallModelCommand}");
+        Assert.Single(
+            buttons,
+            button =>
+                button.Command ==
+                "{Binding AiBackgroundRemoval.RemoveModelCommand}");
+
+        var text = File.ReadAllText(path);
+        Assert.Contains("BiRefNet HR Matting 高精度模型", text);
+        Assert.DoesNotContain("BiRefNet 高精度人像模型", text);
+        Assert.DoesNotContain("BiRefNet 高精度通用模型", text);
     }
 
     [Fact]

@@ -11,9 +11,9 @@
 
 ## AI 抠图实测
 
-| 商品 / 通用物体模型 |
+| BiRefNet HR Matting 实测 |
 | --- |
-| ![通用物体抠图实测](docs/images/ai-general-result.jpg) |
+| ![HR Matting 抠图实测](docs/images/ai-general-result.jpg) |
 
 以上图片来自真实 ONNX 推理验收，棋盘格区域表示透明背景。
 
@@ -21,11 +21,11 @@
 
 前往 [GitHub Releases](https://github.com/ljy-codes/image-toolkit/releases/latest) 下载最新正式版本。
 
-v1.1.0 Release 提供以下附件：
+v1.2.0 Release 提供以下文件：
 
-- Windows 11 x64 自包含安装包：`SuYingShu-Setup-1.1.0.exe`。
-- 产品与功能介绍：`SuYingShu-Product-Guide.html`、`SuYingShu-Product-Guide.pdf`。
-- 安装与卸载说明：`SuYingShu-Installation-Guide.html`、`SuYingShu-Installation-Guide.pdf`。
+- Windows 11 x64 自包含安装包：`苏影枢-安装包.exe`。
+- 产品与功能介绍：`产品介绍.html`、`产品介绍.pdf`。
+- 安装与卸载说明：`安装说明.html`、`安装说明.pdf`。
 - SHA256 校验信息和版本更新说明。
 
 安装包自包含 .NET 运行环境，普通用户无需额外安装 .NET SDK。
@@ -49,7 +49,7 @@ v1.1.0 Release 提供以下附件：
 | 严格目标压缩 | 输出必须小于或等于目标大小；无法达标时不保留超标文件，并直接显示原因和建议。 |
 | PNG 优化 | 优先执行无损压缩，可选择颜色量化，并在允许范围内自动缩小尺寸。 |
 | 尺寸与比例 | 默认保留原尺寸；启用后可指定宽高、锁定比例、裁剪或补边。 |
-| 本地 AI 抠图 | 提供人像和商品/通用物体两类 ONNX 模型，可在线下载或从本地文件导入，安装后可断网使用。 |
+| 本地 AI 抠图 | 使用单一 BiRefNet HR Matting 2048 × 2048 ONNX 模型，可在线下载或从本地文件导入，安装后可断网使用。 |
 | 背景处理 | 支持白色、黑色、透明和自定义颜色；输出 JPEG 时安全合成背景。 |
 | 格式转换 | 可保持原格式，或输出 JPEG、PNG、WebP、BMP。 |
 | 元数据管理 | 可保留普通 EXIF 与 ICC 色彩配置；GPS 信息默认删除。 |
@@ -88,7 +88,7 @@ v1.1.0 Release 提供以下附件：
 小数、空值和越界值不能用于开始处理、失败重试、保存参数方案或导出配置。
 编辑未完成时，自动保存保留最近的有效大小。旧配置继续按字节读取：小于 1M 使用 K，否则使用 M；
 不能精确表示时向下取整并限制在合法范围，同时显示修正提示。1024K 重新载入时可显示为等值的 1M。
-这些变更尚未包含在既有 v1.1.0 安装包中。
+这些变更已包含在 v1.2.0 正式安装包中。
 
 参数方案区域支持导入和导出完整配置：
 
@@ -120,13 +120,13 @@ AI 抠图默认关闭，不影响普通图片处理。首次使用时可在“AI
 
 | 模型 | 适用场景 | 本地文件 |
 | --- | --- | --- |
-| BiRefNet 高精度人像模型 | 人物、头像、半身照、全身照和复杂发丝边缘 | `birefnet-portrait.onnx` |
-| BiRefNet 高精度通用模型 | 商品、器物、动物和普通独立主体 | `birefnet-general.onnx` |
+| BiRefNet HR Matting 高精度模型 | 人物、商品、动物、毛绒、发丝和半透明边缘 | `birefnet-hr-matting.onnx` |
 
 - 模型下载后保存在 `%LOCALAPPDATA%\ImageToolkit\models`。
-- 高精度模型单个约 928 MB，输入分辨率为 1024 × 1024；下载和推理耗时高于旧模型，但优先保证主体与边缘质量。
+- 模型文件为 932,150,975 字节（约 889 MiB），固定输入分辨率为 2048 × 2048。
+- CPU 推理建议至少 16 GB 内存，推荐 32 GB；图片数量、原图分辨率和其他程序的内存占用会影响速度与稳定性。
 - 在线下载和本地导入都会校验文件大小和 SHA256，校验失败不会安装或覆盖已有模型。
-- 本地导入不依赖文件名，程序根据内容自动识别人像或通用模型；导入时复制源文件，原文件不会被移动。
+- 本地导入不依赖文件名，程序根据文件大小和 SHA256 识别当前版本唯一支持的 HR Matting 模型；导入时复制源文件，原文件不会被移动。
 - 模型先写入临时文件并完整校验，再替换目标文件，取消或失败时不会留下不完整模型。
 - 安装包和 Release 附件不包含 AI 模型；模型来源与授权复核见 `docs/licenses/AI-MODELS.md`。
 - 推理全程在本机执行，图片不会上传。
@@ -138,7 +138,7 @@ AI 抠图默认关闭，不影响普通图片处理。首次使用时可在“AI
 ### 本地隐私
 
 - 图片读取、解码、处理和编码均在当前电脑完成。
-- 在线下载 AI 模型需要访问 GitHub；无法访问时可从可信来源取得匹配的 `.onnx` 文件并在应用内本地导入。模型安装后，图片抠图在本机离线执行。
+- 在线下载 AI 模型需要访问 Hugging Face；无法访问时可从可信来源取得匹配的 `.onnx` 文件并在应用内本地导入。模型安装后，图片抠图在本机离线执行。
 - 不上传图片、文件路径、配置或日志。
 - GPS 信息默认删除，仅在用户主动开启后保留。
 - 日志保存在 `%LOCALAPPDATA%\ImageToolkit\Logs`，最多保留 14 个按日文件。
@@ -181,7 +181,7 @@ AI 抠图默认关闭，不影响普通图片处理。首次使用时可在“AI
 
 - HEIC、AVIF 暂不支持。
 - AI 模型体积较大，需要用户首次在线下载或从本地文件导入。
-- CPU 推理速度取决于图片数量、分辨率和电脑性能。
+- HR Matting 固定使用 2048 × 2048 模型输入，CPU 推理耗时和内存占用明显高于普通图片处理。
 - 多页 TIFF 可以作为输入生成新文件，但不会覆盖原文件。
 - 安装包尚未代码签名，SmartScreen 可能显示提示。
 
@@ -221,7 +221,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 powershell -ExecutionPolicy Bypass -File scripts/test.ps1
 powershell -ExecutionPolicy Bypass -File scripts/test.ps1 -IncludeUserAssets
 powershell -ExecutionPolicy Bypass -File scripts/publish.ps1
-powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 1.1.0
+powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 1.2.0
 ```
 
 发布输出：
@@ -240,7 +240,7 @@ powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 1.1.0
 - AI 模型在线下载、本地导入、大小校验、SHA256 校验、删除和真实 ONNX 推理冒烟。
 - WPF ViewModel、预览取消和 AI 预览调用。
 
-v1.1.0 已完成从 v1.0.0 覆盖升级、全新启动、卸载和安装目录残留检查。
+v1.1.0 已完成从 v1.0.0 覆盖升级、全新启动、卸载和安装目录残留检查；v1.2.0 已完成 Release 构建、自动化测试、真实 HR Matting 推理、内存和批处理链路验收。
 
 ## 版本记录
 

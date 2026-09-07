@@ -8,7 +8,49 @@ namespace ImageToolkit.Infrastructure.Tests;
 public sealed class OnnxBackgroundRemovalEngineTests
 {
     [Fact]
-    public void Mask_postprocessing_removes_isolated_foreground_speckle()
+    public void Cpu_session_options_disable_large_memory_reservations()
+    {
+        var method = typeof(OnnxBackgroundRemovalEngine).GetMethod(
+            "CreateSessionOptions",
+            BindingFlags.NonPublic | BindingFlags.Static);
+
+        Assert.NotNull(method);
+        using var options = Assert.IsType<Microsoft.ML.OnnxRuntime.SessionOptions>(
+            method.Invoke(null, null));
+
+        Assert.False(options.EnableCpuMemArena);
+        Assert.False(options.EnableMemoryPattern);
+        Assert.Equal(
+            Microsoft.ML.OnnxRuntime.ExecutionMode.ORT_SEQUENTIAL,
+            options.ExecutionMode);
+    }
+
+    [Theory]
+    [InlineData("Failed to allocate memory for requested buffer of size 4294967296")]
+    [InlineData("std::bad_alloc")]
+    [InlineData("BFCArena::AllocateRawInternal failed")]
+    [InlineData("Memory allocation failed")]
+    public void Native_onnx_memory_failures_are_classified(string message)
+    {
+        var method = typeof(OnnxBackgroundRemovalEngine).GetMethod(
+            "IsMemoryAllocationFailure",
+            BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        Assert.True((bool)method.Invoke(null, [message])!);
+    }
+
+    [Fact]
+    public void Unrelated_onnx_failure_is_not_classified_as_memory_failure()
+    {
+        var method = typeof(OnnxBackgroundRemovalEngine).GetMethod(
+            "IsMemoryAllocationFailure",
+            BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        Assert.False((bool)method.Invoke(null, ["Invalid input shape."])!);
+    }
+
+    [Fact]
+    public void Mask_postprocessing_preserves_isolated_foreground_detail()
     {
         using var image = new MagickImage(MagickColors.White, 80, 80);
         var tensor = new DenseTensor<float>(new[] { 1, 1, 8, 8 });
@@ -25,12 +67,12 @@ public sealed class OnnxBackgroundRemovalEngineTests
         ApplyMask(image, tensor);
 
         var alpha = ReadAlpha(image);
-        Assert.InRange(alpha[5 * 80 + 5], 0, 16);
+        Assert.InRange(alpha[5 * 80 + 5], 128, 255);
         Assert.InRange(alpha[40 * 80 + 40], 239, 255);
     }
 
     [Fact]
-    public void Mask_postprocessing_removes_annotation_sized_component()
+    public void Mask_postprocessing_preserves_small_foreground_component()
     {
         using var image = new MagickImage(MagickColors.White, 200, 200);
         var tensor = new DenseTensor<float>(new[] { 1, 1, 200, 200 });
@@ -49,12 +91,12 @@ public sealed class OnnxBackgroundRemovalEngineTests
         ApplyMask(image, tensor);
 
         var alpha = ReadAlpha(image);
-        Assert.InRange(alpha[10 * 200 + 10], 0, 16);
+        Assert.InRange(alpha[10 * 200 + 10], 239, 255);
         Assert.InRange(alpha[100 * 200 + 100], 239, 255);
     }
 
     [Fact]
-    public void Mask_postprocessing_fills_small_transparent_hole()
+    public void Mask_postprocessing_preserves_small_transparent_hole()
     {
         using var image = new MagickImage(MagickColors.White, 80, 80);
         var tensor = new DenseTensor<float>(new[] { 1, 1, 8, 8 });
@@ -69,7 +111,7 @@ public sealed class OnnxBackgroundRemovalEngineTests
         ApplyMask(image, tensor);
 
         var alpha = ReadAlpha(image);
-        Assert.InRange(alpha[45 * 80 + 45], 239, 255);
+        Assert.InRange(alpha[45 * 80 + 45], 0, 127);
     }
 
     [Fact]
@@ -130,20 +172,95 @@ public sealed class OnnxBackgroundRemovalEngineTests
     }
 
     [Fact]
-    public void Degenerate_mask_without_confident_foreground_is_rejected()
+    public void Fully_soft_alpha_matte_is_preserved()
     {
-        using var image = new MagickImage(MagickColors.White, 80, 80);
-        var tensor = new DenseTensor<float>(new[] { 1, 1, 20, 20 });
-        for (var index = 0; index < 400; index++)
-        {
-            tensor.Buffer.Span[index] = index == 200 ? 1f : 0.1f;
-        }
+        using var image = new MagickImage(MagickColors.White, 20, 20);
+        var tensor = new DenseTensor<float>(new[] { 1, 1, 2, 2 });
+        tensor.Fill(0.5f);
+
+        ApplyMask(image, tensor);
+
+        Assert.All(ReadAlpha(image), value => Assert.InRange(value, 126, 129));
+    }
+
+    [Fact]
+    public void Sigmoid_alpha_is_not_min_max_normalized()
+    {
+        using var image = new MagickImage(MagickColors.White, 20, 20);
+        var tensor = new DenseTensor<float>(new[] { 1, 1, 2, 2 });
+        tensor[0, 0, 0, 0] = 0.2f;
+        tensor[0, 0, 0, 1] = 0.4f;
+        tensor[0, 0, 1, 0] = 0.6f;
+        tensor[0, 0, 1, 1] = 0.8f;
+
+        ApplyMask(image, tensor);
+
+        var alpha = ReadAlpha(image);
+        Assert.InRange(alpha[5 * 20 + 5], 45, 65);
+        Assert.InRange(alpha[5 * 20 + 14], 90, 115);
+        Assert.InRange(alpha[14 * 20 + 5], 140, 165);
+        Assert.InRange(alpha[14 * 20 + 14], 190, 215);
+    }
+
+    [Fact]
+    public void Finite_alpha_outside_unit_range_is_clamped_without_sigmoid()
+    {
+        using var image = new MagickImage(MagickColors.White, 20, 20);
+        var tensor = new DenseTensor<float>(new[] { 1, 1, 2, 2 });
+        tensor[0, 0, 0, 0] = -0.01f;
+        tensor[0, 0, 0, 1] = 0.25f;
+        tensor[0, 0, 1, 0] = 0.75f;
+        tensor[0, 0, 1, 1] = 1.01f;
+
+        ApplyMask(image, tensor);
+
+        var alpha = ReadAlpha(image);
+        Assert.InRange(alpha[0], 0, 1);
+        Assert.InRange(alpha[^1], 254, 255);
+    }
+
+    [Fact]
+    public void Non_finite_alpha_is_rejected()
+    {
+        using var image = new MagickImage(MagickColors.White, 20, 20);
+        var tensor = new DenseTensor<float>(new[] { 1, 1, 2, 2 });
+        tensor.Fill(0.5f);
+        tensor[0, 0, 1, 1] = float.NaN;
 
         var exception = Assert.Throws<TargetInvocationException>(
             () => ApplyMask(image, tensor));
-        var inner = Assert.IsType<InvalidDataException>(
-            exception.InnerException);
-        Assert.Contains("未识别到明确主体", inner.Message);
+
+        Assert.Contains(
+            "NaN 或 Infinity",
+            Assert.IsType<InvalidDataException>(exception.InnerException).Message);
+    }
+
+    [Fact]
+    public void Multi_channel_output_is_rejected()
+    {
+        using var image = new MagickImage(MagickColors.White, 20, 20);
+        var tensor = new DenseTensor<float>(new[] { 1, 2, 2, 2 });
+        tensor.Fill(0.5f);
+
+        var exception = Assert.Throws<TargetInvocationException>(
+            () => ApplyMask(image, tensor));
+
+        Assert.Contains(
+            "[1,1,H,W]",
+            Assert.IsType<InvalidDataException>(exception.InnerException).Message);
+    }
+
+    [Fact]
+    public void Alpha_output_is_preferred_and_ambiguous_outputs_are_rejected()
+    {
+        Assert.Equal("alpha", ResolveOutputName(["aux", "alpha"]));
+        Assert.Equal("mask", ResolveOutputName(["mask"]));
+
+        var exception = Assert.Throws<TargetInvocationException>(
+            () => ResolveOutputName(["mask", "detail"]));
+        Assert.Contains(
+            "无法确定",
+            Assert.IsType<InvalidDataException>(exception.InnerException).Message);
     }
 
     private static void ApplyMask(MagickImage image, DenseTensor<float> tensor)
@@ -154,6 +271,15 @@ public sealed class OnnxBackgroundRemovalEngineTests
         Assert.NotNull(applyMask);
 
         applyMask.Invoke(null, [image, tensor]);
+    }
+
+    private static string ResolveOutputName(IReadOnlyCollection<string> names)
+    {
+        var method = typeof(OnnxBackgroundRemovalEngine).GetMethod(
+            "ResolveOutputName",
+            BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        return (string)method.Invoke(null, [names])!;
     }
 
     private static byte[] ReadAlpha(MagickImage image) =>

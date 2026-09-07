@@ -1,4 +1,5 @@
 using ImageToolkit.App.ViewModels;
+using ImageToolkit.Domain.Enums;
 using ImageToolkit.Domain.Interfaces;
 using ImageToolkit.Domain.Models;
 
@@ -6,6 +7,25 @@ namespace ImageToolkit.App.Tests;
 
 public sealed class ProcessingPresetViewModelTests
 {
+    [Fact]
+    public async Task Loaded_legacy_ai_modes_are_normalized_before_export()
+    {
+        var legacyRequest = ProcessingRequest.Default with
+        {
+            AiBackgroundRemoval = new(BackgroundRemovalMode.GeneralObject)
+        };
+        var viewModel = new ProcessingPresetViewModel(
+            new RecordingPresetStore(
+                [new ProcessingPreset("旧 AI 方案", legacyRequest)]),
+            new ProcessingSettingsViewModel());
+
+        await viewModel.InitializeAsync(CancellationToken.None);
+
+        Assert.Equal(
+            BackgroundRemovalMode.Automatic,
+            Assert.Single(viewModel.GetUserPresets()).Request.AiBackgroundRemoval.Mode);
+    }
+
     [Fact]
     public async Task Invalid_size_cannot_be_saved_or_update_existing_preset()
     {
