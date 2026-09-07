@@ -22,10 +22,10 @@ public sealed class InstallerScriptTests
         var installer = File.ReadAllText(
             Path.Combine(repositoryRoot, "installer", "ImageToolkit.iss"));
 
-        Assert.Contains("<Version>1.2.0</Version>", project);
-        Assert.Contains("<AssemblyVersion>1.2.0.0</AssemblyVersion>", project);
-        Assert.Contains("<FileVersion>1.2.0.0</FileVersion>", project);
-        Assert.Contains("#define MyAppVersion \"1.2.0\"", installer);
+        Assert.Contains("<Version>2.0.0</Version>", project);
+        Assert.Contains("<AssemblyVersion>2.0.0.0</AssemblyVersion>", project);
+        Assert.Contains("<FileVersion>2.0.0.0</FileVersion>", project);
+        Assert.Contains("#define MyAppVersion \"2.0.0\"", installer);
     }
 
     [Fact]

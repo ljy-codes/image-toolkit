@@ -21,7 +21,7 @@
 
 前往 [GitHub Releases](https://github.com/ljy-codes/image-toolkit/releases/latest) 下载最新正式版本。
 
-v1.2.0 Release 提供以下文件：
+v2.0.0 Release 提供以下文件：
 
 - Windows 11 x64 自包含安装包：`苏影枢-安装包.exe`。
 - 产品与功能介绍：`产品介绍.html`、`产品介绍.pdf`。
@@ -88,7 +88,7 @@ v1.2.0 Release 提供以下文件：
 小数、空值和越界值不能用于开始处理、失败重试、保存参数方案或导出配置。
 编辑未完成时，自动保存保留最近的有效大小。旧配置继续按字节读取：小于 1M 使用 K，否则使用 M；
 不能精确表示时向下取整并限制在合法范围，同时显示修正提示。1024K 重新载入时可显示为等值的 1M。
-这些变更已包含在 v1.2.0 正式安装包中。
+这些变更已包含在 v2.0.0 正式安装包中。
 
 参数方案区域支持导入和导出完整配置：
 
@@ -221,7 +221,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 powershell -ExecutionPolicy Bypass -File scripts/test.ps1
 powershell -ExecutionPolicy Bypass -File scripts/test.ps1 -IncludeUserAssets
 powershell -ExecutionPolicy Bypass -File scripts/publish.ps1
-powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 1.2.0
+powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 2.0.0
 ```
 
 发布输出：
@@ -240,7 +240,7 @@ powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 1.2.0
 - AI 模型在线下载、本地导入、大小校验、SHA256 校验、删除和真实 ONNX 推理冒烟。
 - WPF ViewModel、预览取消和 AI 预览调用。
 
-v1.1.0 已完成从 v1.0.0 覆盖升级、全新启动、卸载和安装目录残留检查；v1.2.0 已完成 Release 构建、自动化测试、真实 HR Matting 推理、内存和批处理链路验收。
+v1.1.0 已完成从 v1.0.0 覆盖升级、全新启动、卸载和安装目录残留检查；v2.0.0 已完成 Release 构建、自动化测试、真实 HR Matting 推理、内存和批处理链路验收。
 
 ## 版本记录
 
