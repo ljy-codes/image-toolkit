@@ -59,6 +59,19 @@ public partial class MainWindow : Window
         _viewModel.RemoveSelectedCommand.NotifyCanExecuteChanged();
     }
 
+    private void OnTargetSizeTextInput(object sender, TextCompositionEventArgs e) =>
+        e.Handled = !ProcessingSettingsViewModel.IsTargetSizeInputAllowed(e.Text);
+
+    private void OnTargetSizePaste(object sender, DataObjectPastingEventArgs e)
+    {
+        if (!e.DataObject.GetDataPresent(DataFormats.UnicodeText) ||
+            e.DataObject.GetData(DataFormats.UnicodeText) is not string text ||
+            !ProcessingSettingsViewModel.IsTargetSizeInputAllowed(text))
+        {
+            e.CancelCommand();
+        }
+    }
+
     private void OnColorSwatchClick(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string color })

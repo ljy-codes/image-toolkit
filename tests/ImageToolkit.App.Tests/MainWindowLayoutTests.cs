@@ -5,6 +5,20 @@ namespace ImageToolkit.App.Tests;
 public sealed class MainWindowLayoutTests
 {
     [Fact]
+    public void Target_size_offers_integer_input_units_and_conversion_hint()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+            "src", "ImageToolkit.App", "MainWindow.xaml"));
+        var text = File.ReadAllText(path);
+        Assert.Contains("Settings.TargetSizeText", text);
+        Assert.Contains("Settings.TargetSizeUnit", text);
+        Assert.Contains("1M = 1024K", text);
+        Assert.Contains("PreviewTextInput=\"OnTargetSizeTextInput\"", text);
+        Assert.Contains("DataObject.Pasting=\"OnTargetSizePaste\"", text);
+    }
+
+    [Fact]
     public void Settings_tabs_default_to_basic_processing_and_split_output_metadata()
     {
         var path = Path.GetFullPath(

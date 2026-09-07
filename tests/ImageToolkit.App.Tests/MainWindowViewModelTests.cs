@@ -17,6 +17,43 @@ namespace ImageToolkit.App.Tests;
 public sealed class MainWindowViewModelTests
 {
     [Fact]
+    public void Invalid_target_clears_stale_preview_when_selection_changes()
+    {
+        var viewModel = CreateViewModel();
+        viewModel.FileQueue.SelectedItem = CreateItem("a.jpg");
+        viewModel.Preview.OriginalImage = new System.Windows.Media.DrawingImage();
+        viewModel.Preview.ProcessedImage = new System.Windows.Media.DrawingImage();
+        viewModel.Preview.Caption = "图片 A";
+        viewModel.Preview.IsLoading = true;
+        viewModel.Settings.TargetSizeText = "";
+        viewModel.FileQueue.SelectedItem = CreateItem("b.jpg");
+        Assert.Null(viewModel.Preview.OriginalImage);
+        Assert.Null(viewModel.Preview.ProcessedImage);
+        Assert.False(viewModel.Preview.IsLoading);
+        Assert.Contains("整数", viewModel.Preview.Caption);
+    }
+
+    [Fact]
+    public async Task Invalid_target_blocks_start_and_retry_even_when_executed_directly()
+    {
+        var viewModel = CreateViewModel();
+        var item = CreateItem("one.jpg");
+        item.Status = "失败";
+        viewModel.FileQueue.Items.Add(item);
+        var notifications = 0;
+        viewModel.StartCommand.CanExecuteChanged += (_, _) => notifications++;
+        viewModel.Settings.TargetSizeText = "1.5";
+        Assert.False(viewModel.StartCommand.CanExecute(null));
+        Assert.False(viewModel.RetryFailedCommand.CanExecute(null));
+        await viewModel.StartCommand.ExecuteAsync(null);
+        Assert.False(viewModel.HasCompletedBatch);
+        Assert.True(notifications > 0);
+        viewModel.Settings.TargetSizeText = "10";
+        Assert.True(viewModel.StartCommand.CanExecute(null));
+        Assert.True(viewModel.RetryFailedCommand.CanExecute(null));
+    }
+
+    [Fact]
     public void Start_is_disabled_for_empty_queue_and_enabled_after_add()
     {
         var viewModel = CreateViewModel();
@@ -133,7 +170,8 @@ public sealed class MainWindowViewModelTests
     {
         var processor = new Processor();
         var viewModel = CreateViewModel(processor);
-        viewModel.Settings.TargetMegabytes = 2.5;
+        viewModel.Settings.TargetSizeUnit = "K";
+        viewModel.Settings.TargetSizeText = "500";
         var first = CreateItem("first.jpg");
         viewModel.FileQueue.Items.Add(first);
 
@@ -148,7 +186,8 @@ public sealed class MainWindowViewModelTests
         Assert.Null(viewModel.FileQueue.SelectedItem);
         Assert.Equal(0, viewModel.Progress.Total);
         Assert.Equal("准备就绪", viewModel.Progress.StatusText);
-        Assert.Equal(2.5, viewModel.Settings.TargetMegabytes);
+        Assert.Equal("500", viewModel.Settings.TargetSizeText);
+        Assert.Equal("K", viewModel.Settings.TargetSizeUnit);
         Assert.False(viewModel.HasCompletedBatch);
 
         var second = CreateItem("second.jpg");
@@ -215,7 +254,7 @@ public sealed class MainWindowViewModelTests
             packageService: packageService,
             presetStore: presetStore);
         await viewModel.Presets.InitializeAsync(CancellationToken.None);
-        viewModel.Settings.TargetMegabytes = 3;
+        viewModel.Settings.TargetSizeText = "3";
         viewModel.Appearance.Theme = "Dark";
         viewModel.IncludeSubdirectories = true;
 

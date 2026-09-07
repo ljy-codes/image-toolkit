@@ -7,6 +7,23 @@ namespace ImageToolkit.App.Tests;
 public sealed class ProcessingPresetViewModelTests
 {
     [Fact]
+    public async Task Invalid_size_cannot_be_saved_or_update_existing_preset()
+    {
+        var store = new RecordingPresetStore([new ProcessingPreset("现有", ProcessingRequest.Default)]);
+        var settings = new ProcessingSettingsViewModel { TargetSizeText = "1.5" };
+        var viewModel = new ProcessingPresetViewModel(store, settings);
+        await viewModel.InitializeAsync(CancellationToken.None);
+        viewModel.PresetName = "新方案";
+        await viewModel.SaveAsCommand.ExecuteAsync(null);
+        Assert.Equal(2, viewModel.Items.Count);
+        Assert.Empty(store.Saved);
+        viewModel.SelectedPreset = viewModel.Items.Single(item => item.Name == "现有");
+        await viewModel.UpdateSelectedCommand.ExecuteAsync(null);
+        Assert.Empty(store.Saved);
+        Assert.Contains("整数", viewModel.Notice);
+    }
+
+    [Fact]
     public async Task Renames_selected_preset_and_persists_it()
     {
         var store = new RecordingPresetStore(

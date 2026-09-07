@@ -163,7 +163,7 @@ public sealed class ProcessingSettingsViewModelTests
             Width = 1200,
             Height = 900,
             OutputFormat = OutputImageFormat.Webp,
-            TargetMegabytes = 3
+            TargetSizeText = "3"
         };
 
         viewModel.ResetToDefaults();
@@ -172,7 +172,8 @@ public sealed class ProcessingSettingsViewModelTests
         Assert.Null(viewModel.Width);
         Assert.Null(viewModel.Height);
         Assert.Equal(OutputImageFormat.Original, viewModel.OutputFormat);
-        Assert.Equal(1, viewModel.TargetMegabytes);
+        Assert.Equal("1", viewModel.TargetSizeText);
+        Assert.Equal("M", viewModel.TargetSizeUnit);
     }
 
     [Fact]

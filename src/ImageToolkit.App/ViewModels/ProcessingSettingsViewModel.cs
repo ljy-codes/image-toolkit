@@ -61,9 +61,6 @@ public sealed partial class ProcessingSettingsViewModel : ObservableObject
     private bool _compressionEnabled = true;
 
     [ObservableProperty]
-    private double _targetMegabytes = 1;
-
-    [ObservableProperty]
     private int _minimumJpegQuality = 45;
 
     [ObservableProperty]
@@ -133,7 +130,7 @@ public sealed partial class ProcessingSettingsViewModel : ObservableObject
     public void Apply(ProcessingRequest request)
     {
         CompressionEnabled = request.Compression.Enabled;
-        TargetMegabytes = request.Compression.TargetBytes / 1024d / 1024d;
+        ApplyTargetSize(request.Compression.TargetBytes);
         MinimumJpegQuality = request.Compression.MinimumJpegQuality;
         MinimumWebpQuality = request.Compression.MinimumWebpQuality;
         AllowPngQuantization = request.Compression.AllowPngQuantization;
@@ -168,9 +165,7 @@ public sealed partial class ProcessingSettingsViewModel : ObservableObject
             Compression = defaults.Compression with
             {
                 Enabled = CompressionEnabled,
-                TargetBytes = Math.Max(
-                    1,
-                    (long)Math.Round(TargetMegabytes * 1024 * 1024)),
+                TargetBytes = _lastValidTargetBytes,
                 MinimumJpegQuality = MinimumJpegQuality,
                 MinimumWebpQuality = MinimumWebpQuality,
                 AllowPngQuantization = AllowPngQuantization

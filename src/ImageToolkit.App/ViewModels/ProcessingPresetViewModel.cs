@@ -76,6 +76,11 @@ public sealed partial class ProcessingPresetViewModel : ObservableObject
     [RelayCommand]
     private async Task SaveAsAsync()
     {
+        if (!_settings.IsTargetSizeValid)
+        {
+            Notice = _settings.TargetSizeError;
+            return;
+        }
         var name = PresetName.Trim();
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -100,6 +105,11 @@ public sealed partial class ProcessingPresetViewModel : ObservableObject
     [RelayCommand]
     private async Task UpdateSelectedAsync()
     {
+        if (!_settings.IsTargetSizeValid)
+        {
+            Notice = _settings.TargetSizeError;
+            return;
+        }
         if (SelectedPreset is null || IsReservedName(SelectedPreset.Name))
         {
             Notice = "默认参数不能更新，请另存为新方案。";

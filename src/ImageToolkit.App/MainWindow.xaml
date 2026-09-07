@@ -439,8 +439,31 @@
                                 Text="压缩：限制输出文件体积。无法达到目标时判为未处理，不保留超标文件。"
                                 TextWrapping="Wrap" />
                             <CheckBox IsChecked="{Binding Settings.CompressionEnabled}" Content="限制文件大小" />
-                            <TextBlock Margin="0,10,0,5" Style="{StaticResource FieldLabel}" Text="目标大小（MB）" />
-                            <TextBox Text="{Binding Settings.TargetMegabytes, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBlock Margin="0,10,0,5" Style="{StaticResource FieldLabel}" Text="目标大小" />
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="76" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox
+                                    Text="{Binding Settings.TargetSizeText, UpdateSourceTrigger=PropertyChanged}"
+                                    PreviewTextInput="OnTargetSizeTextInput"
+                                    DataObject.Pasting="OnTargetSizePaste"
+                                    InputMethod.IsInputMethodEnabled="False"
+                                    AllowDrop="False"
+                                    AutomationProperties.Name="目标大小整数" />
+                                <ComboBox Grid.Column="1" Margin="8,0,0,0"
+                                    ItemsSource="{Binding Settings.TargetSizeUnits}"
+                                    SelectedItem="{Binding Settings.TargetSizeUnit}"
+                                    AutomationProperties.Name="目标大小单位" />
+                            </Grid>
+                            <TextBlock Margin="0,5,0,0" TextWrapping="Wrap"
+                                Text="{Binding Settings.TargetSizeRangeHint}" />
+                            <!-- 1M = 1024K -->
+                            <TextBlock TextWrapping="Wrap" Foreground="#E57373"
+                                Text="{Binding Settings.TargetSizeError}" />
+                            <TextBlock TextWrapping="Wrap"
+                                Text="{Binding Settings.TargetSizeNormalizationNotice}" />
                             <Grid Margin="0,8,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />

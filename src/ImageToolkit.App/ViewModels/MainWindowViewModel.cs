@@ -121,6 +121,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private string _completionNoticeText = string.Empty;
 
     private bool CanStart() =>
+        Settings.IsTargetSizeValid &&
         FileQueue.Items.Count > 0 &&
         !IsRunning &&
         !AiBackgroundRemoval.IsBusy;
@@ -133,6 +134,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private bool CanPauseOrCancel() => IsRunning;
 
     private bool CanRetryFailed() =>
+        Settings.IsTargetSizeValid &&
         !IsRunning &&
         !AiBackgroundRemoval.IsBusy &&
         FileQueue.Items.Any(IsRetryable);
@@ -144,6 +146,11 @@ public sealed partial class MainWindowViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanTransferConfiguration))]
     private async Task ExportConfigurationAsync()
     {
+        if (!Settings.IsTargetSizeValid)
+        {
+            _dialogs.ShowMessage(Settings.TargetSizeError!);
+            return;
+        }
         var suggestedFileName =
             $"苏影枢配置-{DateTime.Now:yyyyMMdd-HHmmss}.syconfig";
         var path = await _filePicker.PickConfigurationExportPathAsync(
@@ -392,6 +399,11 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     private async Task RunBatchAsync(IReadOnlyList<ImageQueueItemViewData> itemsToRun)
     {
+        if (!Settings.IsTargetSizeValid)
+        {
+            _dialogs.ShowMessage(Settings.TargetSizeError!);
+            return;
+        }
         if (itemsToRun.Count == 0)
         {
             return;
@@ -664,8 +676,11 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     private void OnProcessingSettingsChanged(
         object? sender,
-        System.ComponentModel.PropertyChangedEventArgs e) =>
+        System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        NotifyCommandStates();
         RefreshPreview();
+    }
 
     private void OnAiBackgroundRemovalChanged(
         object? sender,
@@ -690,6 +705,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
         if (selected is null)
         {
             Preview.Clear();
+            return;
+        }
+
+        if (!Settings.IsTargetSizeValid)
+        {
+            Preview.Clear();
+            Preview.IsLoading = false;
+            Preview.Caption = Settings.TargetSizeError!;
             return;
         }
 
