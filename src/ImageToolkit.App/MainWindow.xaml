@@ -4,6 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:views="clr-namespace:ImageToolkit.App.Views"
     Title="{DynamicResource AppTitle}"
     Width="1320"
     Height="820"
@@ -15,6 +16,144 @@
     Drop="OnDrop"
     WindowStartupLocation="CenterScreen"
     mc:Ignorable="d">
+    <Window.Resources>
+        <!-- Explicit styles: parameter roles and assistant entry never restyle other windows/tabs. -->
+        <Style x:Key="AssistantDownloadStatusButton" TargetType="Button">
+            <Setter Property="MinHeight" Value="44" />
+            <Setter Property="Padding" Value="9,5" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="DownloadChipBorder" Padding="{TemplateBinding Padding}"
+                                Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1" CornerRadius="9">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="DownloadChipBorder" Property="BorderBrush" Value="{DynamicResource PrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="DownloadChipBorder" Property="BorderBrush" Value="{DynamicResource PrimaryBrush}" />
+                                <Setter TargetName="DownloadChipBorder" Property="BorderThickness" Value="2" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="DownloadChipBorder" Property="Opacity" Value="0.8" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="DownloadChipBorder" Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="AssistantEntryButton" TargetType="Button">
+            <Setter Property="Width" Value="56" />
+            <Setter Property="Height" Value="56" />
+            <Setter Property="MinWidth" Value="56" />
+            <Setter Property="MinHeight" Value="56" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FontFamily" Value="Segoe UI" />
+            <Setter Property="FontSize" Value="16" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Foreground" Value="#F1FBFF" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid Background="Transparent">
+                            <!-- Static vector light: no timers, animation, or hit-testable decoration. -->
+                            <Ellipse x:Name="Glow" Opacity="0.65" IsHitTestVisible="False">
+                                <Ellipse.Fill>
+                                    <RadialGradientBrush>
+                                        <GradientStop Color="#003C8EC9" Offset="0.45" />
+                                        <GradientStop Color="#704ACAEF" Offset="0.78" />
+                                        <GradientStop Color="#003C8EC9" Offset="1" />
+                                    </RadialGradientBrush>
+                                </Ellipse.Fill>
+                            </Ellipse>
+                            <Ellipse x:Name="Core" Margin="6" Stroke="#425B81" StrokeThickness="1" IsHitTestVisible="False">
+                                <Ellipse.Fill>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#193B52" Offset="0" />
+                                        <GradientStop Color="#101E37" Offset="0.55" />
+                                        <GradientStop Color="#282346" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Ellipse.Fill>
+                            </Ellipse>
+                            <Ellipse x:Name="Orbit" Margin="2" StrokeThickness="1.3" StrokeDashArray="28 3 5 3"
+                                     StrokeDashCap="Round" IsHitTestVisible="False">
+                                <Ellipse.Stroke>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#68E8F6" Offset="0" />
+                                        <GradientStop Color="#7599FF" Offset="0.5" />
+                                        <GradientStop Color="#B294FF" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Ellipse.Stroke>
+                            </Ellipse>
+                            <Ellipse x:Name="InnerOrbit" Margin="7" Stroke="#8BCCF0" StrokeThickness="0.7"
+                                     Opacity="0.4" IsHitTestVisible="False" />
+                            <Ellipse x:Name="FocusRing" Margin="0.5" Stroke="#D1C4FF" StrokeThickness="2"
+                                     Visibility="Collapsed" IsHitTestVisible="False" />
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Glow" Property="Opacity" Value="1" />
+                                <Setter TargetName="Orbit" Property="StrokeThickness" Value="2" />
+                                <Setter TargetName="InnerOrbit" Property="Opacity" Value="0.85" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="FocusRing" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="Glow" Property="Opacity" Value="1" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding Assistant.IsOpen}" Value="True">
+                                <Setter TargetName="FocusRing" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="Glow" Property="Opacity" Value="1" />
+                            </DataTrigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value="0.75" /></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45" /></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="ParameterRoleTab" TargetType="TabItem">
+            <Setter Property="MinHeight" Value="44" />
+            <Setter Property="Padding" Value="12,9" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Grid>
+                            <Border x:Name="Tint" CornerRadius="7" Background="{TemplateBinding Background}" Opacity="0.3" />
+                            <Border x:Name="Outline" CornerRadius="7" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Opacity="0.45" />
+                            <Border x:Name="KeyboardRing" CornerRadius="4" Margin="3" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Visibility="Collapsed" />
+                            <ContentPresenter ContentSource="Header" Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tint" Property="Opacity" Value="0.65" /></Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Tint" Property="Opacity" Value="1" />
+                                <Setter TargetName="Outline" Property="Opacity" Value="1" />
+                                <Setter TargetName="Outline" Property="BorderThickness" Value="1,1,1,3" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="KeyboardRing" Property="Visibility" Value="Visible" /></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45" /></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
     <Grid Background="{DynamicResource WorkspaceBackgroundBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -49,6 +188,10 @@
                         Margin="0,5,0,0"
                         Style="{StaticResource SecondaryText}"
                         Text="本地图片工作台" />
+                    <TextBlock x:Name="BuildStamp" Margin="0,8,0,0"
+                               FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
+                               Text="3.0.0 · 0909" AutomationProperties.Name="构建版本 3.0.0，0909"
+                               ToolTip="未公开版本 · 9 月 9 日 UI 构建" />
                 </StackPanel>
 
                 <Border
@@ -140,23 +283,53 @@
                 <StackPanel
                     Grid.Column="3"
                     Margin="20,0"
-                    HorizontalAlignment="Center"
+                    HorizontalAlignment="Stretch"
+                    ClipToBounds="True"
                     VerticalAlignment="Center">
                     <TextBlock
-                        HorizontalAlignment="Center"
+                        HorizontalAlignment="Stretch"
+                        TextAlignment="Center"
+                        TextWrapping="NoWrap"
+                        TextTrimming="CharacterEllipsis"
                         FontWeight="SemiBold"
+                        ToolTip="{Binding WorkspaceTitle}"
                         Text="{Binding WorkspaceTitle}" />
                     <TextBlock
                         Margin="0,2,0,0"
-                        HorizontalAlignment="Center"
+                        HorizontalAlignment="Stretch"
+                        TextAlignment="Center"
+                        TextWrapping="NoWrap"
+                        TextTrimming="CharacterEllipsis"
                         Style="{StaticResource SecondaryText}"
+                        ToolTip="{Binding Progress.StatusText}"
                         Text="{Binding Progress.StatusText}" />
                 </StackPanel>
-                <TextBlock
-                    Grid.Column="4"
-                    HorizontalAlignment="Right"
-                    Style="{StaticResource SecondaryText}"
-                    Text="拖入图片或文件夹也可导入" />
+                <Grid Grid.Column="4" HorizontalAlignment="Right">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="AssistantDownloadChip" Grid.Column="0" Width="148" Margin="0,0,8,0"
+                            VerticalAlignment="Center" Style="{StaticResource AssistantDownloadStatusButton}"
+                            Command="{Binding Assistant.OpenDownloadCommand}"
+                            Visibility="{Binding Assistant.ShowDownloadControls, Converter={StaticResource BooleanToVisibilityConverter}}"
+                            AutomationProperties.Name="查看模型下载进度与暂停、取消控制"
+                            ToolTip="{Binding Assistant.DownloadStatus}">
+                        <StackPanel>
+                            <TextBlock Text="模型下载 · 查看" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryBrush}" />
+                            <TextBlock Text="{Binding Assistant.DownloadStatus}" TextTrimming="CharacterEllipsis"
+                                       Margin="0,2,0,0" AutomationProperties.LiveSetting="Polite" />
+                        </StackPanel>
+                    </Button>
+                    <Button
+                        Grid.Column="1"
+                        HorizontalAlignment="Right"
+                        Command="{Binding Assistant.ToggleCommand}"
+                        Style="{StaticResource AssistantEntryButton}"
+                        Content="AI"
+                        AutomationProperties.Name="AI 离线助手"
+                        ToolTip="AI 离线助手 · 使用指导、问题反馈与个人知识库（3.0.0）" />
+                </Grid>
             </Grid>
         </Border>
 
@@ -317,11 +490,30 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <TextBlock Style="{StaticResource SectionHeader}" Text="{DynamicResource SettingsText}" />
+                <TextBlock Style="{StaticResource SectionHeader}" Foreground="{DynamicResource TextPrimaryBrush}" Text="{DynamicResource SettingsText}" />
                 <TabControl Grid.Row="1">
                     <TabControl.Style>
                         <Style TargetType="TabControl" BasedOn="{StaticResource {x:Type TabControl}}">
                             <Setter Property="IsEnabled" Value="True" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="TabControl">
+                                        <Grid KeyboardNavigation.TabNavigation="Local">
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="*" />
+                                            </Grid.RowDefinitions>
+                                            <UniformGrid Rows="2" Columns="3" IsItemsHost="True"
+                                                         KeyboardNavigation.TabIndex="1" />
+                                            <ContentPresenter x:Name="PART_SelectedContentHost" Grid.Row="1"
+                                                              ContentSource="SelectedContent"
+                                                              Margin="{TemplateBinding Padding}"
+                                                              HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                                              KeyboardNavigation.TabIndex="2" />
+                                        </Grid>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsRunning}" Value="True">
                                     <Setter Property="IsEnabled" Value="False" />
@@ -330,7 +522,7 @@
                         </Style>
                     </TabControl.Style>
 
-                    <TabItem Header="参数方案">
+                    <TabItem Header="参数方案" Style="{StaticResource ParameterRoleTab}" BorderBrush="{DynamicResource PresetTabAccentBrush}" Background="{DynamicResource PresetTabFillBrush}">
                         <ScrollViewer
                             Padding="2,12,8,8"
                             HorizontalScrollBarVisibility="Disabled"
@@ -425,7 +617,7 @@
                         </ScrollViewer>
                     </TabItem>
 
-                    <TabItem Header="基础处理" IsSelected="True">
+                    <TabItem Header="基础处理" IsSelected="True" Style="{StaticResource ParameterRoleTab}" BorderBrush="{DynamicResource BasicTabAccentBrush}" Background="{DynamicResource BasicTabFillBrush}">
                         <ScrollViewer
                             Padding="2,12,8,8"
                             HorizontalScrollBarVisibility="Disabled"
@@ -545,7 +737,7 @@
                         </ScrollViewer>
                     </TabItem>
 
-                    <TabItem Header="AI 与背景">
+                    <TabItem Header="AI 与背景" Style="{StaticResource ParameterRoleTab}" BorderBrush="{DynamicResource AiTabAccentBrush}" Background="{DynamicResource AiTabFillBrush}">
                         <ScrollViewer
                             Padding="2,12,8,8"
                             HorizontalScrollBarVisibility="Disabled"
@@ -683,7 +875,7 @@
                         </ScrollViewer>
                     </TabItem>
 
-                    <TabItem Header="输出">
+                    <TabItem Header="输出" Style="{StaticResource ParameterRoleTab}" BorderBrush="{DynamicResource OutputTabAccentBrush}" Background="{DynamicResource OutputTabFillBrush}">
                         <ScrollViewer
                             Padding="2,12,8,8"
                             HorizontalScrollBarVisibility="Disabled"
@@ -728,7 +920,7 @@
                         </ScrollViewer>
                     </TabItem>
 
-                    <TabItem Header="元数据">
+                    <TabItem Header="元数据" Style="{StaticResource ParameterRoleTab}" BorderBrush="{DynamicResource MetadataTabAccentBrush}" Background="{DynamicResource MetadataTabFillBrush}">
                         <ScrollViewer
                             Padding="2,12,8,8"
                             HorizontalScrollBarVisibility="Disabled"
@@ -751,7 +943,7 @@
                         </ScrollViewer>
                     </TabItem>
 
-                    <TabItem Header="外观">
+                    <TabItem Header="外观" Style="{StaticResource ParameterRoleTab}" BorderBrush="{DynamicResource AppearanceTabAccentBrush}" Background="{DynamicResource AppearanceTabFillBrush}">
                         <ScrollViewer
                             Padding="2,12,8,8"
                             HorizontalScrollBarVisibility="Disabled"
@@ -842,6 +1034,16 @@
                     Visibility="{Binding ShowStartAction, Converter={StaticResource BooleanToVisibilityConverter}}" />
             </Grid>
         </Border>
+
+        <views:AssistantPanel
+            Grid.Row="1"
+            Grid.RowSpan="2"
+            Grid.ColumnSpan="3"
+            Width="500"
+            HorizontalAlignment="Right"
+            Panel.ZIndex="15"
+            DataContext="{Binding Assistant}"
+            Visibility="{Binding IsOpen, Converter={StaticResource BooleanToVisibilityConverter}}" />
 
         <Grid
             Grid.RowSpan="3"

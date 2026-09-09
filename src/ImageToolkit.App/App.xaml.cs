@@ -17,6 +17,11 @@ using ImageToolkit.Infrastructure.Logging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using ImageToolkit.Domain.Assistant;
+using ImageToolkit.Infrastructure.Assistant;
+using ImageToolkit.Infrastructure.Assistant.Inference;
+using ImageToolkit.Infrastructure.Assistant.Knowledge;
+using ImageToolkit.Infrastructure.Assistant.Models;
 
 namespace ImageToolkit.App;
 
@@ -29,6 +34,7 @@ public partial class App : System.Windows.Application
     private ILogger? _logger;
     private CancellationTokenSource? _saveCancellation;
     private bool _configurationReady;
+    private ApplicationInstanceLease? _instanceLease;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -39,7 +45,13 @@ public partial class App : System.Windows.Application
             var dataDirectory = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "ImageToolkit");
-            Directory.CreateDirectory(dataDirectory);
+            _instanceLease = ApplicationInstanceLease.TryAcquire(dataDirectory);
+            if (_instanceLease is null)
+            {
+                new UserDialogService().ShowMessage("苏影枢已经在运行，请使用已打开的窗口。", "苏影枢");
+                Shutdown(0);
+                return;
+            }
             _configurationStore = new JsonConfigurationStore(
                 Path.Combine(dataDirectory, "config.json"));
             try
@@ -66,6 +78,8 @@ public partial class App : System.Windows.Application
             await _mainViewModel.Presets.InitializeAsync(CancellationToken.None);
             await _mainViewModel.AiBackgroundRemoval.InitializeAsync(
                 CancellationToken.None);
+            if (_mainViewModel.Assistant is not null)
+                await _mainViewModel.Assistant.InitializeAsync(CancellationToken.None);
             SubscribeConfigurationChanges(_mainViewModel);
             _configurationReady = true;
 
@@ -80,11 +94,9 @@ public partial class App : System.Windows.Application
                 exception,
                 "应用启动失败：{ExceptionDetails}",
                 exception.ToString());
-            MessageBox.Show(
+            new UserDialogService().ShowMessage(
                 $"应用启动失败：{exception.Message}",
-                "苏影枢",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
+                "苏影枢 · 启动提示");
             Shutdown(-1);
         }
     }
@@ -129,6 +141,8 @@ public partial class App : System.Windows.Application
             Trace.WriteLine($"退出时释放日志服务失败：{exception}");
         }
 
+        _instanceLease?.Dispose();
+        _instanceLease = null;
         base.OnExit(e);
     }
 
@@ -150,7 +164,29 @@ public partial class App : System.Windows.Application
             new LocalAiModelManager(
                 provider.GetRequiredService<HttpClient>(),
                 Path.Combine(dataDirectory, "models")));
-        services.AddSingleton<IBackgroundRemovalEngine, OnnxBackgroundRemovalEngine>();
+        services.AddSingleton<IAssistantResourceCoordinator, AssistantResourceCoordinator>();
+        services.AddSingleton<IKnowledgeStore>(_ =>
+            new DeferredKnowledgeStore(() =>
+                new SqliteKnowledgeStore(Path.Combine(dataDirectory, "assistant", "knowledge"))));
+        services.AddSingleton<IAssistantPreferencesStore>(_ =>
+            new JsonAssistantPreferencesStore(Path.Combine(dataDirectory, "assistant")));
+        services.AddSingleton(_ =>
+            new AssistantModelManager(Path.Combine(dataDirectory, "assistant-models")));
+        services.AddSingleton<IAssistantModelManager>(provider =>
+            provider.GetRequiredService<AssistantModelManager>());
+        services.AddSingleton<IAssistantModelDownloader>(provider =>
+            new AssistantModelDownloader(
+                provider.GetRequiredService<IAssistantModelManager>(),
+                Path.Combine(dataDirectory, "assistant-downloads"),
+                provider.GetRequiredService<IAssistantResourceCoordinator>()));
+        services.AddSingleton<IOfflineAssistantEngine, OfflineAssistantEngine>();
+        services.AddSingleton<IAssistantFilePicker, AssistantFilePicker>();
+        services.AddSingleton<AssistantViewModel>();
+        services.AddSingleton<OnnxBackgroundRemovalEngine>();
+        services.AddSingleton<IBackgroundRemovalEngine>(provider =>
+            new PrioritizedBackgroundRemovalEngine(
+                provider.GetRequiredService<OnnxBackgroundRemovalEngine>(),
+                provider.GetRequiredService<IAssistantResourceCoordinator>()));
         services.AddSingleton<IOutputPathResolver, OutputPathResolver>();
         services.AddSingleton<IFailedItemArchiver, FailedItemArchiver>();
         services.AddSingleton<IImageFileDiscovery, ImageFileDiscovery>();

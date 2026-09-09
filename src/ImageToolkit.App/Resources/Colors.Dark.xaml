@@ -26,4 +26,19 @@
     <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessColor}" />
     <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}" />
     <SolidColorBrush x:Key="DangerBrush" Color="{StaticResource DangerColor}" />
+    <!-- Low-saturation parameter roles: only explicitly styled parameter tabs consume these. -->
+    <SolidColorBrush x:Key="PresetTabAccentBrush" Color="#A59CE6" />
+    <SolidColorBrush x:Key="PresetTabFillBrush" Color="#34334F" />
+    <SolidColorBrush x:Key="BasicTabAccentBrush" Color="#80B4F2" />
+    <SolidColorBrush x:Key="BasicTabFillBrush" Color="#283E58" />
+    <SolidColorBrush x:Key="AiTabAccentBrush" Color="#6DCDD1" />
+    <SolidColorBrush x:Key="AiTabFillBrush" Color="#244447" />
+    <SolidColorBrush x:Key="OutputTabAccentBrush" Color="#82C6A0" />
+    <SolidColorBrush x:Key="OutputTabFillBrush" Color="#2B4338" />
+    <SolidColorBrush x:Key="MetadataTabAccentBrush" Color="#DCB16E" />
+    <SolidColorBrush x:Key="MetadataTabFillBrush" Color="#493D2B" />
+    <SolidColorBrush x:Key="AppearanceTabAccentBrush" Color="#C19BE0" />
+    <SolidColorBrush x:Key="AppearanceTabFillBrush" Color="#40324D" />
+    <SolidColorBrush x:Key="AiEntryFillBrush" Color="#213A43" />
+    <SolidColorBrush x:Key="AiEntryTextBrush" Color="#B2F4F0" />
 </ResourceDictionary>

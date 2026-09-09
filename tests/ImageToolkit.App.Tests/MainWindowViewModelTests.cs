@@ -11,11 +11,84 @@ using ImageToolkit.Domain.Models;
 using ImageToolkit.Domain.Enums;
 using ImageToolkit.Infrastructure.Config;
 using ImageToolkit.Infrastructure.AI;
+using ImageToolkit.Domain.Assistant;
 
 namespace ImageToolkit.App.Tests;
 
 public sealed class MainWindowViewModelTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Pause_during_assistant_release_wait_blocks_processing_until_resume_or_cancel(bool cancel)
+    {
+        var resources = new WaitingAssistantResources();
+        var processor = new Processor();
+        var vm = CreateViewModel(processor, assistantResources: resources);
+        vm.FileQueue.Items.Add(CreateItem("queued.jpg"));
+        var running = vm.StartCommand.ExecuteAsync(null);
+        await resources.Requested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.PauseResumeCommand.Execute(null);
+        resources.Released.TrySetResult();
+        await Task.Delay(150);
+        Assert.True(vm.IsPaused);
+        Assert.Empty(processor.ProcessedPaths);
+        if (cancel) vm.CancelCommand.Execute(null);
+        else vm.PauseResumeCommand.Execute(null);
+        await running.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(cancel ? 0 : 1, processor.ProcessedPaths.Count);
+        Assert.False(vm.IsRunning);
+        Assert.False(vm.IsPaused);
+    }
+
+    [Fact]
+    public async Task Batch_waits_for_assistant_memory_release_before_processing()
+    {
+        var resources = new WaitingAssistantResources();
+        var processor = new Processor();
+        var vm = CreateViewModel(processor, assistantResources: resources);
+        vm.FileQueue.Items.Add(CreateItem("queued.jpg"));
+        var running = vm.StartCommand.ExecuteAsync(null);
+        await resources.Requested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(processor.ProcessedPaths);
+        resources.Released.TrySetResult();
+        await running;
+        Assert.Single(processor.ProcessedPaths);
+        Assert.False(resources.IsImageWorkActive);
+    }
+
+    [Fact]
+    public async Task Cancelling_while_waiting_for_assistant_does_not_process_or_leave_batch_running()
+    {
+        var resources = new WaitingAssistantResources();
+        var processor = new Processor();
+        var vm = CreateViewModel(processor, assistantResources: resources);
+        vm.FileQueue.Items.Add(CreateItem("queued.jpg"));
+        var running = vm.StartCommand.ExecuteAsync(null);
+        await resources.Requested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.CancelCommand.Execute(null);
+        await running;
+        Assert.Empty(processor.ProcessedPaths);
+        Assert.False(vm.IsRunning);
+        Assert.False(resources.IsImageWorkActive);
+    }
+
+    private sealed class WaitingAssistantResources : IAssistantResourceCoordinator
+    {
+        public TaskCompletionSource Requested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool IsImageWorkActive { get; private set; }
+        public async Task<IDisposable> AcquireImagePriorityAsync(CancellationToken token)
+        {
+            Requested.TrySetResult();
+            await Released.Task.WaitAsync(token);
+            IsImageWorkActive = true;
+            return new Lease(() => IsImageWorkActive = false);
+        }
+        public Task CancelAssistantAsync(CancellationToken token) => Task.CompletedTask;
+        public Task<T> RunAssistantAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken token) => action(token);
+        private sealed class Lease(Action release) : IDisposable { public void Dispose() => release(); }
+    }
     [Fact]
     public void Invalid_target_clears_stale_preview_when_selection_changes()
     {
@@ -489,7 +562,8 @@ public sealed class MainWindowViewModelTests
         ConfigurationStore? configurationStore = null,
         PresetStore? presetStore = null,
         IImageFileDiscovery? discovery = null,
-        IAiModelManager? aiModelManager = null)
+        IAiModelManager? aiModelManager = null,
+        IAssistantResourceCoordinator? assistantResources = null)
     {
         var previewUseCase = new BuildPreviewUseCase(new PreviewRenderer());
         var settings = new ProcessingSettingsViewModel();
@@ -519,7 +593,8 @@ public sealed class MainWindowViewModelTests
             new AppearanceSettingsViewModel(new ThemeServiceStub()),
             new PreviewViewModel(previewUseCase),
             new FileQueueViewModel(),
-            new BatchProgressViewModel());
+            new BatchProgressViewModel(),
+            assistantResources: assistantResources);
     }
 
     private sealed class Discovery : IImageFileDiscovery

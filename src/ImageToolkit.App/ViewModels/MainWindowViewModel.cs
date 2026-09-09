@@ -12,6 +12,7 @@ using ImageToolkit.Domain.Enums;
 using ImageToolkit.Domain.Interfaces;
 using ImageToolkit.Domain.Models;
 using ImageToolkit.Infrastructure.Config;
+using ImageToolkit.Domain.Assistant;
 
 namespace ImageToolkit.App.ViewModels;
 
@@ -26,7 +27,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private readonly IConfigurationPackageService _configurationPackageService;
     private readonly IConfigurationStore<AppConfiguration> _configurationStore;
     private readonly IProcessingPresetStore _presetStore;
+    private readonly IAssistantResourceCoordinator? _assistantResources;
     private readonly object _batchStateLock = new();
+    private readonly AsyncPauseGate _batchStartGate = new();
     private BatchTaskCoordinator? _coordinator;
     private CancellationTokenSource? _batchCancellation;
     private CancellationTokenSource? _previewCancellation;
@@ -49,7 +52,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
         AppearanceSettingsViewModel appearance,
         PreviewViewModel preview,
         FileQueueViewModel fileQueue,
-        BatchProgressViewModel progress)
+        BatchProgressViewModel progress,
+        AssistantViewModel? assistant = null,
+        IAssistantResourceCoordinator? assistantResources = null)
     {
         _importImages = importImages;
         _metadataReader = metadataReader;
@@ -67,6 +72,17 @@ public sealed partial class MainWindowViewModel : ObservableObject
         Preview = preview;
         FileQueue = fileQueue;
         Progress = progress;
+        Assistant = assistant;
+        _assistantResources = assistantResources;
+        if (Assistant is not null)
+        {
+            Assistant.CurrentRequestProvider = Settings.BuildRequest;
+            Assistant.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(AssistantViewModel.IsBusy))
+                    OnPropertyChanged(nameof(HasActiveWork));
+            };
+        }
         FileQueue.Items.CollectionChanged += OnQueueChanged;
         FileQueue.SelectedItemChanged += OnSelectedItemChanged;
         Settings.PropertyChanged += OnProcessingSettingsChanged;
@@ -86,6 +102,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public FileQueueViewModel FileQueue { get; }
 
     public BatchProgressViewModel Progress { get; }
+
+    public AssistantViewModel? Assistant { get; }
 
     [ObservableProperty]
     private bool _isRunning;
@@ -109,7 +127,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     public bool ShowNewBatchAction => HasCompletedBatch;
 
-    public bool HasActiveWork => IsRunning || AiBackgroundRemoval.IsBusy;
+    public bool HasActiveWork => IsRunning || AiBackgroundRemoval.IsBusy || Assistant?.IsBusy == true;
 
     [ObservableProperty]
     private string? _configurationNotice;
@@ -425,6 +443,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
         IsRunning = true;
         IsPaused = false;
+        _batchStartGate.Resume();
         HasCompletedBatch = false;
         IsCompletionNoticeVisible = false;
         CompletionNoticeText = string.Empty;
@@ -474,14 +493,24 @@ public sealed partial class MainWindowViewModel : ObservableObject
             }
         });
 
+        BatchSummary? completedSummary = null;
         try
         {
-            var summary = await _coordinator.RunAsync(
-                itemsToRun.Select(item => BatchItem.Waiting(item.SourcePath)),
-                request,
-                0,
-                progress,
-                _batchCancellation.Token);
+            BatchSummary summary;
+            using (var imagePriority = _assistantResources is null ? null :
+                await _assistantResources.AcquireImagePriorityAsync(_batchCancellation.Token))
+            {
+                // Pause may be requested before the coordinator is running while the
+                // offline worker releases memory. Preserve that pause at the start boundary.
+                await _batchStartGate.WaitAsync(_batchCancellation.Token);
+                summary = await _coordinator.RunAsync(
+                    itemsToRun.Select(item => BatchItem.Waiting(item.SourcePath)),
+                    request,
+                    0,
+                    progress,
+                    _batchCancellation.Token);
+            }
+            completedSummary = summary;
             Progress.StatusText = summary.State switch
             {
                 BatchRunState.Completed => $"处理完成，共 {summary.Completed} 张",
@@ -500,8 +529,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
             };
             IsCompletionNoticeVisible = true;
         }
+        catch (OperationCanceledException) when (_batchCancellation.IsCancellationRequested)
+        {
+            Progress.StatusText = "任务已取消";
+        }
         finally
         {
+            _batchStartGate.Resume();
             IsRunning = false;
             IsPaused = false;
             HasCompletedBatch = true;
@@ -511,6 +545,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
             _coordinator = null;
             RefreshPreview();
         }
+        // Optional knowledge work is tracked/error-isolated by the assistant VM. A queued
+        // question or a slow disk must not hold the completed batch or its primary action.
+        if (Assistant is not null && completedSummary is not null)
+            _ = Assistant.RecordBatchAsync(request, completedSummary);
     }
 
     [RelayCommand]
@@ -527,6 +565,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
         if (IsPaused)
         {
+            _batchStartGate.Resume();
             _coordinator.Resume();
             IsPaused = false;
             PauseButtonText = "暂停";
@@ -534,6 +573,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
         else
         {
+            _batchStartGate.Pause();
             _coordinator.Pause();
             IsPaused = true;
             PauseButtonText = "继续";
@@ -624,12 +664,20 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public async Task<bool> PrepareCloseAsync()
     {
         var isInstallingModel = AiBackgroundRemoval.IsBusy;
-        if (!IsRunning && !isInstallingModel)
+        var isAssistantBusy = Assistant?.IsBusy == true;
+        if (!IsRunning && !isInstallingModel && !isAssistantBusy)
         {
+            if (Assistant is not null) await Assistant.ShutdownAsync();
             return true;
         }
 
-        var message = IsRunning && isInstallingModel
+        var message = Assistant?.IsDownloadActive == true
+            ? "退出将暂停语言模型下载并保留进度，下次打开后可点击继续下载，不会自动联网。" +
+              (IsRunning || isInstallingModel ? "\n其他正在运行的图片任务或抠图模型操作将取消。" : "") +
+              "\n是否退出？"
+            : isAssistantBusy
+            ? "图片任务或离线助手仍在运行。取消后台操作并退出吗？"
+            : IsRunning && isInstallingModel
             ? "当前批处理和 AI 模型操作仍在运行。取消它们并退出吗？"
             : IsRunning
                 ? "当前任务仍在运行。取消任务并退出吗？"
@@ -651,6 +699,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             await activeBatch;
         }
 
+        if (Assistant is not null) await Assistant.ShutdownAsync();
         return true;
     }
 

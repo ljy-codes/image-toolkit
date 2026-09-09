@@ -26,4 +26,18 @@
     <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessColor}" />
     <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}" />
     <SolidColorBrush x:Key="DangerBrush" Color="{StaticResource DangerColor}" />
+    <SolidColorBrush x:Key="PresetTabAccentBrush" Color="#6C62AE" />
+    <SolidColorBrush x:Key="PresetTabFillBrush" Color="#EBE8F7" />
+    <SolidColorBrush x:Key="BasicTabAccentBrush" Color="#3974B8" />
+    <SolidColorBrush x:Key="BasicTabFillBrush" Color="#E3EFFB" />
+    <SolidColorBrush x:Key="AiTabAccentBrush" Color="#247D83" />
+    <SolidColorBrush x:Key="AiTabFillBrush" Color="#DFF1F1" />
+    <SolidColorBrush x:Key="OutputTabAccentBrush" Color="#397D56" />
+    <SolidColorBrush x:Key="OutputTabFillBrush" Color="#E4F2E9" />
+    <SolidColorBrush x:Key="MetadataTabAccentBrush" Color="#946923" />
+    <SolidColorBrush x:Key="MetadataTabFillBrush" Color="#F7EDD9" />
+    <SolidColorBrush x:Key="AppearanceTabAccentBrush" Color="#8555A5" />
+    <SolidColorBrush x:Key="AppearanceTabFillBrush" Color="#F0E7F7" />
+    <SolidColorBrush x:Key="AiEntryFillBrush" Color="#E2F2F3" />
+    <SolidColorBrush x:Key="AiEntryTextBrush" Color="#175E66" />
 </ResourceDictionary>

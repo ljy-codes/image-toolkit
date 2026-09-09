@@ -1,0 +1,573 @@
+<UserControl
+    x:Class="ImageToolkit.App.Views.AssistantPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Width="500"
+    MaxWidth="520"
+    HorizontalAlignment="Right"
+    VerticalAlignment="Stretch"
+    FontFamily="Microsoft YaHei UI"
+    FontSize="{DynamicResource AppFontSize}"
+    Foreground="{DynamicResource TextPrimaryBrush}"
+    KeyboardNavigation.TabNavigation="Cycle"
+    AutomationProperties.Name="完全离线助手侧栏">
+    <UserControl.Style>
+        <Style TargetType="UserControl">
+            <Setter Property="Visibility" Value="Collapsed" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsOpen}" Value="True">
+                    <Setter Property="Visibility" Value="Visible" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Style>
+    <UserControl.InputBindings>
+        <KeyBinding Key="Escape" Command="{Binding CloseCommand}" />
+        <KeyBinding Key="Enter" Modifiers="Control" Command="{Binding AskCommand}" />
+    </UserControl.InputBindings>
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="AssistantVisibility" />
+        <!-- Local assistant palette: no change to the user's workspace theme or image controls. -->
+        <SolidColorBrush x:Key="SurfaceBrush" Color="#0D1628" />
+        <SolidColorBrush x:Key="SurfaceAltBrush" Color="#111F34" />
+        <SolidColorBrush x:Key="BorderBrush" Color="#2A405F" />
+        <SolidColorBrush x:Key="TextPrimaryBrush" Color="#EBF3FF" />
+        <SolidColorBrush x:Key="TextSecondaryBrush" Color="#A8BBD4" />
+        <SolidColorBrush x:Key="PrimaryBrush" Color="#6686FF" />
+        <SolidColorBrush x:Key="SelectionBrush" Color="#203450" />
+        <SolidColorBrush x:Key="AssistantQuestionBrush" Color="#262347" />
+        <SolidColorBrush x:Key="AssistantQuestionAccent" Color="#B9A7FF" />
+        <SolidColorBrush x:Key="AssistantAnswerBrush" Color="#103342" />
+        <SolidColorBrush x:Key="AssistantAnswerAccent" Color="#65DBEE" />
+        <SolidColorBrush x:Key="AssistantNoticeBrush" Color="#202C3E" />
+        <SolidColorBrush x:Key="AssistantNoticeAccent" Color="#C4CCD9" />
+        <SolidColorBrush x:Key="AssistantKnowledgeAccent" Color="#83AFFF" />
+        <SolidColorBrush x:Key="AssistantSettingsAccent" Color="#B5A0FF" />
+        <Style x:Key="AssistantAction" TargetType="Button">
+            <Setter Property="MinHeight" Value="36" />
+            <Setter Property="Padding" Value="12,7" />
+            <Setter Property="Background" Value="#172A44" />
+            <Setter Property="Foreground" Value="#EBF3FF" />
+            <Setter Property="BorderBrush" Value="#355173" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="ActionRoot" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ActionRoot" Property="BorderBrush" Value="#65DBEE" /></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="ActionRoot" Property="BorderBrush" Value="#EBF3FF" /><Setter TargetName="ActionRoot" Property="BorderThickness" Value="2" /></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="ActionRoot" Property="Opacity" Value="0.75" /></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="ActionRoot" Property="Opacity" Value="0.4" /></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="Button" BasedOn="{StaticResource AssistantAction}" />
+        <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource AssistantAction}">
+            <Setter Property="MinHeight" Value="42" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="BorderBrush" Value="#7C9DFF" />
+            <Setter Property="Background">
+                <Setter.Value>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                        <GradientStop Color="#214778" Offset="0" />
+                        <GradientStop Color="#3E4295" Offset="1" />
+                    </LinearGradientBrush>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="DangerButton" TargetType="Button" BasedOn="{StaticResource AssistantAction}">
+            <Setter Property="Foreground" Value="#FFACBD" />
+        </Style>
+        <Style x:Key="AssistantHelp" TargetType="Button">
+            <Setter Property="Content" Value="?" />
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="MinWidth" Value="28" />
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="Margin" Value="6,0,0,0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FontFamily" Value="Segoe UI" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="#AED8FF" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="ToolTip" Value="点击查看详细说明" />
+            <Setter Property="Command" Value="{Binding ShowHelpCommand}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid Background="Transparent">
+                            <Ellipse x:Name="HelpRing" Margin="3" Fill="#172A44" Stroke="#4B6B94" StrokeThickness="1" />
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="HelpRing" Property="Stroke" Value="#65DBEE" /></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="HelpRing" Property="Stroke" Value="#EBF3FF" /><Setter TargetName="HelpRing" Property="StrokeThickness" Value="2" /></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="HelpRing" Property="Fill" Value="#294872" /></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4" /></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Hint" TargetType="TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Margin" Value="0,4,0,8" />
+        </Style>
+        <Style TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="SwitchFocus" BorderThickness="1" BorderBrush="Transparent" CornerRadius="5" Padding="1">
+                            <StackPanel Orientation="Horizontal">
+                                <Border x:Name="SwitchTrack" Width="30" Height="18" CornerRadius="9"
+                                        Background="#273C59" BorderBrush="#4A6689" BorderThickness="1" VerticalAlignment="Center">
+                                    <Ellipse x:Name="SwitchKnob" Width="12" Height="12" Margin="2,0"
+                                             HorizontalAlignment="Left" Fill="#9BAFC9" />
+                                </Border>
+                                <ContentPresenter Margin="9,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True" />
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="SwitchTrack" Property="Background" Value="#205075" />
+                                <Setter TargetName="SwitchTrack" Property="BorderBrush" Value="#66D8F2" />
+                                <Setter TargetName="SwitchKnob" Property="Fill" Value="#99EDFF" />
+                                <Setter TargetName="SwitchKnob" Property="HorizontalAlignment" Value="Right" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="SwitchTrack" Property="BorderBrush" Value="#99EDFF" /></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="SwitchFocus" Property="BorderBrush" Value="#EBF3FF" /></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4" /></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="12" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Border x:Name="AssistantRail" Background="#0D1628">
+                            <Track x:Name="PART_Track" Orientation="{TemplateBinding Orientation}" IsDirectionReversed="True">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton x:Name="ScrollBack" Command="ScrollBar.PageUpCommand" Focusable="False">
+                                        <RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent" /></ControlTemplate></RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb>
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Border x:Name="Grip" Background="#3B5778" CornerRadius="4" Margin="3" />
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="#70ACDA" /></Trigger>
+                                                    <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Background" Value="#65DBEE" /></Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton x:Name="ScrollForward" Command="ScrollBar.PageDownCommand" Focusable="False">
+                                        <RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent" /></ControlTemplate></RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.IncreaseRepeatButton>
+                            </Track>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Orientation" Value="Horizontal">
+                                <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False" />
+                                <Setter TargetName="ScrollBack" Property="Command" Value="ScrollBar.PageLeftCommand" />
+                                <Setter TargetName="ScrollForward" Property="Command" Value="ScrollBar.PageRightCommand" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="Orientation" Value="Horizontal">
+                    <Setter Property="Width" Value="Auto" />
+                    <Setter Property="Height" Value="12" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="TabItem">
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="Padding" Value="20,10" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="Tab" Padding="{TemplateBinding Padding}"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding Tag}" BorderThickness="0,0,0,2">
+                            <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Tab" Property="BorderBrush" Value="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" />
+                                <Setter TargetName="Tab" Property="Background" Value="{DynamicResource SelectionBrush}" />
+                                <Setter TargetName="Tab" Property="BorderThickness" Value="0,0,0,3" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Tab" Property="Background" Value="{DynamicResource SurfaceAltBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Tab" Property="BorderThickness" Value="1,1,1,2" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ListBox">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto" />
+            <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True" />
+            <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling" />
+        </Style>
+        <Style TargetType="ListBoxItem">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0,0,0,8" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="FocusOutline" BorderThickness="1" BorderBrush="Transparent" CornerRadius="10">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                <Setter TargetName="FocusOutline" Property="BorderBrush" Value="{DynamicResource PrimaryBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="Expander">
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="Margin" Value="0,8,0,0" />
+        </Style>
+        <Style TargetType="DatePicker">
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+        </Style>
+    </UserControl.Resources>
+    <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
+            BorderThickness="1,0,0,0" Padding="20,16">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock Text="苏影枢 · 离线 AI" FontSize="20" FontWeight="SemiBold" Foreground="#EBF3FF" />
+                    <TextBlock Text="本机运行 / 你的图片处理助手" Style="{StaticResource Hint}" />
+                </StackPanel>
+                <Button x:Name="CloseAssistantButton" Grid.Column="1" Content="{Binding CloseActionText}"
+                        Command="{Binding CloseCommand}" VerticalAlignment="Top"
+                        ToolTip="收起侧栏（Esc）：下载继续；普通问答会取消。暂停后的本地进度仍保留。"
+                        AutomationProperties.Name="{Binding CloseActionText}" />
+            </Grid>
+            <Border Grid.Row="1" Background="{DynamicResource SurfaceAltBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                    CornerRadius="6" Padding="12" Margin="0,8,0,12">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <CheckBox Content="启用离线助手" IsChecked="{Binding IsEnabled, Mode=TwoWay}"
+                                  Foreground="{DynamicResource TextPrimaryBrush}" MinHeight="28" VerticalAlignment="Center" />
+                        <Button Style="{StaticResource AssistantHelp}" CommandParameter="enable" AutomationProperties.Name="查看启用离线助手说明" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Margin="0,4,0,0"
+                               AutomationProperties.LiveSetting="Polite" />
+                    <ProgressBar Height="3" Margin="0,8,0,0" IsIndeterminate="True"
+                                 Visibility="{Binding IsBusy, Converter={StaticResource AssistantVisibility}}"
+                                 AutomationProperties.Name="助手正在处理或排队" />
+                </StackPanel>
+            </Border>
+            <TabControl Grid.Row="2" SelectedIndex="{Binding SelectedAssistantTab, Mode=TwoWay}"
+                        Background="{DynamicResource SurfaceBrush}"
+                        BorderThickness="0" Foreground="{DynamicResource TextPrimaryBrush}">
+                <TabItem Header="问答" Tag="{StaticResource AssistantAnswerAccent}">
+                    <Grid Margin="0,12,0,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" MinHeight="80" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <TextBlock Text="压缩 · 裁剪 · 抠图 · 使用指导" Style="{StaticResource Hint}" Margin="0" VerticalAlignment="Center" />
+                            <Button Style="{StaticResource AssistantHelp}" CommandParameter="ask" AutomationProperties.Name="查看问答使用说明" />
+                        </StackPanel>
+                        <ListBox x:Name="ConversationList" Grid.Row="1" ItemsSource="{Binding Messages}"
+                                 AutomationProperties.Name="对话记录">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Border x:Name="MessageCard" BorderThickness="3,1,1,1"
+                                            CornerRadius="10" Padding="14,12">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="Background" Value="{StaticResource AssistantNoticeBrush}" />
+                                                <Setter Property="BorderBrush" Value="{StaticResource AssistantNoticeAccent}" />
+                                                <Setter Property="Margin" Value="0,0,16,0" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Role}" Value="我">
+                                                        <Setter Property="Background" Value="{StaticResource AssistantQuestionBrush}" />
+                                                        <Setter Property="BorderBrush" Value="{StaticResource AssistantQuestionAccent}" />
+                                                        <Setter Property="Margin" Value="18,0,0,0" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding Role}" Value="离线助手">
+                                                        <Setter Property="Background" Value="{StaticResource AssistantAnswerBrush}" />
+                                                        <Setter Property="BorderBrush" Value="{StaticResource AssistantAnswerAccent}" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                        <StackPanel>
+                                            <DockPanel Margin="0,0,0,6">
+                                                <TextBlock Text="{Binding Role}" FontWeight="SemiBold"
+                                                           Foreground="{Binding BorderBrush, ElementName=MessageCard}" />
+                                                <TextBlock Text="{Binding Time, StringFormat={}{0:HH:mm}}"
+                                                           HorizontalAlignment="Right" Foreground="#BFC8D7" FontSize="11" />
+                                            </DockPanel>
+                                            <TextBox Text="{Binding Text, Mode=OneWay}" IsReadOnly="True"
+                                                     TextWrapping="Wrap" BorderThickness="0" Padding="0"
+                                                     Background="Transparent" Foreground="#F0F4FA" MinHeight="0"
+                                                     HorizontalScrollBarVisibility="Disabled"
+                                                     AutomationProperties.Name="消息内容，可复制" />
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <Label Grid.Row="2" Content="问题（最多 2000 字）" Target="{Binding ElementName=QuestionInput}"
+                               Foreground="{DynamicResource TextPrimaryBrush}" Padding="0,8,0,4" />
+                        <TextBox x:Name="QuestionInput" Grid.Row="3" Height="88" MaxLength="2000"
+                                 Text="{Binding Question, UpdateSourceTrigger=PropertyChanged}"
+                                 TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                                 VerticalContentAlignment="Top" AutomationProperties.Name="图片处理问题" />
+                        <DockPanel Grid.Row="4" Margin="0,8,0,0" LastChildFill="False">
+                            <TextBlock Text="Ctrl+Enter 发送" Style="{StaticResource Hint}" VerticalAlignment="Center" />
+                            <Button DockPanel.Dock="Right" Content="发送" Command="{Binding AskCommand}"
+                                    Style="{DynamicResource PrimaryButton}" Margin="8,0,0,0" />
+                            <Button x:Name="QuestionCancel" DockPanel.Dock="Right" Content="取消" Command="{Binding CancelCommand}"
+                                    Visibility="{Binding ShowGeneralCancel, Converter={StaticResource AssistantVisibility}}"
+                                    ToolTip="取消当前问答或助手操作；下载请使用设置页的独立控制" />
+                        </DockPanel>
+                    </Grid>
+                </TabItem>
+                <TabItem Header="知识库" Tag="{StaticResource AssistantKnowledgeAccent}">
+                    <Grid Margin="0,12,0,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" MinHeight="80" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <DockPanel Margin="0,0,0,8">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource AssistantHelp}" CommandParameter="knowledge" AutomationProperties.Name="查看知识容量与检索说明" />
+                            <TextBlock Text="{Binding UsageText}" TextWrapping="Wrap" Foreground="{DynamicResource TextPrimaryBrush}" />
+                        </DockPanel>
+                        <DockPanel Grid.Row="1" Margin="0,0,0,8">
+                            <Button DockPanel.Dock="Right" Content="检索 / 刷新" Command="{Binding RefreshKnowledgeCommand}" Margin="8,0,0,0" />
+                            <TextBox Text="{Binding KnowledgeQuery, UpdateSourceTrigger=PropertyChanged}" MaxLength="2000"
+                                     ToolTip="留空查看近期记录，最多展示 100 条" AutomationProperties.Name="检索个人知识，留空查看近期记录" />
+                        </DockPanel>
+                        <ListBox Grid.Row="2" ItemsSource="{Binding KnowledgeRecords}" AutomationProperties.Name="个人知识记录，最多展示100条">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="4,8">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Kind}" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding LastSeen, StringFormat=最近记录：{0:yyyy-MM-dd HH:mm}}" Style="{StaticResource Hint}" />
+                                            <TextBlock Text="{Binding Text}" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding Count, StringFormat=累计 {0} 次}" Style="{StaticResource Hint}" />
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <ScrollViewer Grid.Row="3" MaxHeight="310" VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel>
+                                <Expander Header="反馈与偏好">
+                                    <StackPanel Margin="0,8,8,0">
+                                        <TextBlock Style="{StaticResource Hint}" Text="保存到本机 · 请勿填写敏感内容" />
+                                        <StackPanel Orientation="Horizontal">
+                                            <Label Content="处理反馈" Target="{Binding ElementName=FeedbackInput}" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                            <Button Style="{StaticResource AssistantHelp}" CommandParameter="feedback" AutomationProperties.Name="查看反馈保存说明" />
+                                        </StackPanel>
+                                        <TextBox x:Name="FeedbackInput" Text="{Binding FeedbackText, UpdateSourceTrigger=PropertyChanged}"
+                                                 Height="64" MaxLength="2000" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" />
+                                        <Button Content="保存反馈到本机" Command="{Binding SaveFeedbackCommand}" HorizontalAlignment="Right" Margin="0,8" />
+                                        <StackPanel Orientation="Horizontal">
+                                            <Label Content="偏好 / 更正" Target="{Binding ElementName=PreferenceInput}" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                            <Button Style="{StaticResource AssistantHelp}" CommandParameter="preference" AutomationProperties.Name="查看偏好与更正说明" />
+                                        </StackPanel>
+                                        <TextBox x:Name="PreferenceInput" Text="{Binding PreferenceText, UpdateSourceTrigger=PropertyChanged}"
+                                                 Height="64" MaxLength="2000" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" />
+                                        <Button Content="保存偏好到本机" Command="{Binding SavePreferenceCommand}" HorizontalAlignment="Right" Margin="0,8" />
+                                    </StackPanel>
+                                </Expander>
+                                <Expander Header="清理个人知识（不可撤销）">
+                                    <StackPanel Margin="0,8,8,0">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Label Content="种类" Target="{Binding ElementName=DeleteKind}" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                            <Button Style="{StaticResource AssistantHelp}" CommandParameter="cleanup" AutomationProperties.Name="查看知识清理范围说明" />
+                                        </StackPanel>
+                                        <ComboBox x:Name="DeleteKind" ItemsSource="{Binding DeleteKinds}" DisplayMemberPath="Label"
+                                                  SelectedItem="{Binding SelectedDeleteKind}" />
+                                        <StackPanel Orientation="Horizontal">
+                                            <Label Content="时间范围" Target="{Binding ElementName=DeletePeriod}" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                            <Button Style="{StaticResource AssistantHelp}" CommandParameter="cleanup" AutomationProperties.Name="查看知识清理时间说明" />
+                                        </StackPanel>
+                                        <ComboBox x:Name="DeletePeriod" ItemsSource="{Binding DeletePeriods}" DisplayMemberPath="Label"
+                                                  SelectedItem="{Binding SelectedDeletePeriod}" />
+                                        <StackPanel Visibility="{Binding IsCustomPeriod, Converter={StaticResource AssistantVisibility}}">
+                                            <TextBlock Text="按本地日期，包含开始日和结束日" Style="{StaticResource Hint}" />
+                                            <DatePicker SelectedDate="{Binding CustomFromDate}" AutomationProperties.Name="开始日期（包含）" />
+                                            <DatePicker SelectedDate="{Binding CustomToDate}" AutomationProperties.Name="结束日期（包含）" Margin="0,8,0,0" />
+                                        </StackPanel>
+                                        <Button Content="确认范围并清理…" Command="{Binding ClearKnowledgeCommand}"
+                                                Style="{DynamicResource DangerButton}" HorizontalAlignment="Right" Margin="0,12,0,0" />
+                                    </StackPanel>
+                                </Expander>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+                </TabItem>
+                <TabItem Header="设置" Tag="{StaticResource AssistantSettingsAccent}">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel Margin="0,12,8,0">
+                            <Border Background="{DynamicResource SurfaceAltBrush}" CornerRadius="12" Padding="14"
+                                    BorderBrush="#385582" BorderThickness="1">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource AssistantHelp}" CommandParameter="model"
+                                                AutomationProperties.Name="查看本地语言模型详情和状态" />
+                                        <TextBlock Text="本地语言模型" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                    </DockPanel>
+                                    <TextBlock Text="{Binding ModelSummary}" Style="{StaticResource Hint}" Margin="0,4,0,12"
+                                               AutomationProperties.LiveSetting="Polite" />
+                                    <TextBlock Text="推荐 · Qwen3-4B" FontSize="17" FontWeight="SemiBold" Foreground="#84D9FF" />
+                                    <TextBlock Text="约 2.5 GB · 下载时联网，问答离线" Style="{StaticResource Hint}" Margin="0,4,0,10" />
+                                    <DockPanel LastChildFill="True">
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource AssistantHelp}" CommandParameter="download"
+                                                AutomationProperties.Name="查看推荐模型下载说明" VerticalAlignment="Center" />
+                                        <Button x:Name="RecommendedModelDownload" Content="{Binding DownloadActionText}"
+                                                Command="{Binding DownloadModelCommand}" Style="{StaticResource PrimaryButton}"
+                                                AutomationProperties.Name="{Binding DownloadActionText}"
+                                                ToolTip="确认联网后下载或继续下载官方模型，校验后导入；需预留约 5.1 GB 空间" />
+                                    </DockPanel>
+                                    <TextBlock x:Name="DownloadProgressText" Text="{Binding DownloadStatus}"
+                                               AutomationProperties.Name="推荐模型下载状态"
+                                               AutomationProperties.LiveSetting="Polite">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource Hint}">
+                                                <Setter Property="Margin" Value="0,8,0,0" />
+                                                <Setter Property="Foreground" Value="#84D9FF" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding DownloadStatus}" Value="">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding DownloadStatus}" Value="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <WrapPanel Visibility="{Binding ShowDownloadControls, Converter={StaticResource AssistantVisibility}}">
+                                        <Button x:Name="PauseModelDownload" Content="停止下载（暂停）"
+                                                Command="{Binding PauseDownloadCommand}" Margin="0,8,8,0"
+                                                Visibility="{Binding IsDownloadActive, Converter={StaticResource AssistantVisibility}}"
+                                                AutomationProperties.Name="停止下载并保留断点，可继续下载"
+                                                ToolTip="停止本次传输并保留本地进度，稍后点击继续下载" />
+                                        <Button x:Name="CancelModelDownload" Content="取消下载"
+                                                Command="{Binding CancelDownloadCommand}" Margin="0,8,8,0"
+                                                Visibility="{Binding ShowDownloadControls, Converter={StaticResource AssistantVisibility}}"
+                                                Style="{StaticResource DangerButton}"
+                                                AutomationProperties.Name="取消下载并清理下载暂存"
+                                                ToolTip="终止下载并清理断点与暂存；不删除已安装模型或个人知识" />
+                                        <Button x:Name="MinimizeModelDownload" Content="下载最小化"
+                                                Command="{Binding MinimizeDownloadCommand}" Margin="0,8,0,0"
+                                                Visibility="{Binding ShowDownloadControls, Converter={StaticResource AssistantVisibility}}"
+                                                AutomationProperties.Name="最小化下载到主界面进度入口"
+                                                ToolTip="只收起侧栏：下载继续，暂停状态不变；可继续处理图片" />
+                                    </WrapPanel>
+                                    <WrapPanel Margin="0,10,0,0">
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
+                                            <Button Content="本地导入" Command="{Binding ImportModelCommand}" />
+                                            <Button Style="{StaticResource AssistantHelp}" CommandParameter="import" VerticalAlignment="Center"
+                                                    AutomationProperties.Name="查看本地模型导入说明" />
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Button Content="删除模型" Command="{Binding RemoveModelCommand}" Style="{StaticResource DangerButton}" />
+                                            <Button Style="{StaticResource AssistantHelp}" CommandParameter="remove" VerticalAlignment="Center"
+                                                    AutomationProperties.Name="查看模型删除范围说明" />
+                                        </StackPanel>
+                                    </WrapPanel>
+                                    <Button x:Name="GeneralAssistantCancel" Content="取消当前操作" Command="{Binding CancelCommand}"
+                                            Visibility="{Binding ShowGeneralCancel, Converter={StaticResource AssistantVisibility}}"
+                                            HorizontalAlignment="Left" Margin="0,10,0,0" />
+                                </StackPanel>
+                            </Border>
+                            <Border Background="{DynamicResource SurfaceAltBrush}" CornerRadius="10" Padding="14" Margin="0,10,0,0">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource AssistantHelp}" CommandParameter="habits"
+                                                AutomationProperties.Name="查看记忆授权与记录范围说明" />
+                                        <CheckBox Content="记住使用习惯" IsChecked="{Binding RememberHabits, Mode=TwoWay}"
+                                                  Foreground="{DynamicResource TextPrimaryBrush}" MinHeight="28" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                    <TextBlock Text="独立开关 · 默认关闭" Style="{StaticResource Hint}" Margin="0,3,0,0" />
+                                </StackPanel>
+                            </Border>
+                            <Border Background="{DynamicResource SurfaceAltBrush}" CornerRadius="10" Padding="14" Margin="0,10,0,0">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource AssistantHelp}" CommandParameter="privacy"
+                                                AutomationProperties.Name="查看隐私与本机存储说明" />
+                                        <TextBlock Text="隐私与控制" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                    </DockPanel>
+                                    <TextBlock Text="数据留在本机 · 请勿输入敏感信息" Style="{StaticResource Hint}" Margin="0,3,0,0" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+            </TabControl>
+            <TextBlock Grid.Row="3" Text="建议需人工确认 · 不自动修改参数"
+                       Style="{StaticResource Hint}" Margin="0,12,0,0" />
+        </Grid>
+    </Border>
+</UserControl>

@@ -5,6 +5,24 @@ namespace ImageToolkit.App.Tests;
 public sealed class MainWindowLayoutTests
 {
     [Fact]
+    public void Offline_assistant_entry_is_in_header_and_does_not_replace_processing_tabs()
+    {
+        var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
+            "..", "..", "..", "..", "..", "src", "ImageToolkit.App", "MainWindow.xaml"));
+        var document = XDocument.Load(path);
+        XNamespace presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        var button = Assert.Single(document.Descendants(presentation + "Button"),
+            e => (string?)e.Attribute("Command") == "{Binding Assistant.ToggleCommand}");
+        Assert.Equal("1", (string?)button.Attribute("Grid.Column"));
+        Assert.Equal("4", (string?)button.Parent!.Attribute("Grid.Column"));
+        Assert.Equal("AI", (string?)button.Attribute("Content"));
+        Assert.Equal("{StaticResource AssistantEntryButton}", (string?)button.Attribute("Style"));
+        Assert.Contains("离线", (string?)button.Attribute("AutomationProperties.Name"));
+        Assert.NotNull(button.Attribute("ToolTip"));
+        Assert.Contains(document.Descendants(presentation + "TabItem"),
+            e => (string?)e.Attribute("Header") == "基础处理");
+    }
+    [Fact]
     public void Target_size_offers_integer_input_units_and_conversion_hint()
     {
         var path = Path.GetFullPath(Path.Combine(

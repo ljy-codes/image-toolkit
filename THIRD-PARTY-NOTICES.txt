@@ -1,6 +1,10 @@
 Image Toolkit Third-Party Notices
 =================================
 
+3.0.0 is a local development version as of 2026-09-08, not an official release.
+This inventory and the accompanying license texts do not assert completion of
+all quality, packaging, or release acceptance checks.
+
 This product includes or depends on the following software:
 
 1. .NET 10
@@ -58,14 +62,102 @@ This product includes or depends on the following software:
     License: MIT
     https://github.com/microsoft/onnxruntime/blob/main/LICENSE
 
-Optional AI model notice
-------------------------
+12. LLamaSharp 0.27.0
+    License: MIT
+    NuGet attribution: MIT, SciSharp STACK 2026.
+    The pinned upstream license retains Copyright (c) 2025 SciSharp STACK.
+    https://github.com/SciSharp/LLamaSharp
+    Repository commit: 7cbbc45e421d55794d5050d126e0b96511007007
+    License text: docs/licenses/LLamaSharp-0.27.0-LICENSE.txt
 
-The base installer does not include AI model files. When requested by the user,
-the application downloads U-2-Net-compatible ONNX weights to the local computer.
-The upstream U-2-Net project is licensed under Apache License 2.0. The ONNX
-files are hosted by the MIT-licensed rembg project and are not redistributed
-with this product or attached to its releases. The rembg release artifacts do
-not contain a separate provenance attestation for the converted files; see
-docs/licenses/AI-MODELS.md for the reviewed sources, hashes, release decision,
-and remaining limitation.
+13. LLamaSharp.Backend.Cpu 0.27.0 / llama.cpp
+    License: MIT
+    Package attribution: Copyright 2023 The llama.cpp Authors.
+    Pinned source license: Copyright (c) 2023-2026 The ggml authors.
+    llama.cpp revision declared by LLamaSharp 0.27.0:
+    3f7c29d318e317b63f54c558bc69803963d7d88c
+    https://github.com/ggml-org/llama.cpp
+    License text: docs/licenses/llama.cpp-LICENSE.txt
+
+14. Microsoft.Data.Sqlite / Microsoft.Data.Sqlite.Core 10.0.11
+    Copyright Microsoft Corporation; .NET Foundation and Contributors.
+    License: MIT
+    https://github.com/dotnet/dotnet
+    Package repository commit: e2f47b0110ed922f21a1522da67279133ce28f32
+    License text: docs/licenses/Microsoft.Data.Sqlite-10.0.11-LICENSE.txt
+
+15. SQLitePCLRaw 2.1.12
+    Packages: SQLitePCLRaw.bundle_e_sqlite3, SQLitePCLRaw.core,
+    SQLitePCLRaw.provider.e_sqlite3, SQLitePCLRaw.lib.e_sqlite3.
+    Copyright 2014-2024 SourceGear, LLC. Author: Eric Sink.
+    License: Apache License 2.0, as declared by each local 2.1.12 nuspec.
+    These package declarations must not be relabeled MIT.
+    https://github.com/ericsink/SQLitePCL.raw/tree/v2.1.12
+    License text: docs/licenses/SQLitePCLRaw-2.1.12-LICENSE.txt
+    SQLite itself is separately described by upstream as public domain;
+    that does not replace the SQLitePCLRaw package license declarations.
+    https://www.sqlite.org/copyright.html
+
+16. Additional CPU worker managed dependencies (all MIT)
+    CommunityToolkit.HighPerformance 8.4.2:
+      Copyright .NET Foundation and Contributors.
+      License text: docs/licenses/CommunityToolkit.HighPerformance-8.4.2-LICENSE.txt
+    Microsoft.Bcl.AsyncInterfaces / Microsoft.Bcl.Memory /
+    Microsoft.Extensions.DependencyInjection.Abstractions /
+    Microsoft.Extensions.Logging.Abstractions / System.Numerics.Tensors 10.0.5:
+      Copyright Microsoft Corporation; .NET Foundation and Contributors.
+      License text: docs/licenses/dotnet-runtime-10.0.5-LICENSE.txt
+    Microsoft.Extensions.AI.Abstractions 10.4.1:
+      Copyright Microsoft Corporation; .NET Foundation.
+      License text: docs/licenses/Microsoft.Extensions.AI.Abstractions-10.4.1-LICENSE.txt
+    System.Interactive.Async / System.Linq.Async 7.0.0:
+      Copyright .NET Foundation and Contributors.
+      License text: docs/licenses/System.Linq.Async-7.0.0-LICENSE.txt
+
+Assistant dependency provenance and original-license checksums:
+docs/licenses/ASSISTANT-DEPENDENCIES.md. Preserve applicable notices for the
+actual managed and native files included in any eventual distribution.
+
+Optional AI model notices (weights not redistributed)
+-----------------------------------------------------
+
+Background removal: the currently supported model is BiRefNet HR Matting,
+not U-2-Net. Its BiRefNet upstream uses the MIT license. The ONNX conversion
+is provided by brurpo/onnx-models at commit
+f409feaf70d7e18c77c20d528647d42c814e97fa, with upstream BiRefNet revision
+5d6b6f8adcb5b417c871b1d84ceaae9871355b7f recorded by its conversion script.
+The user may explicitly download the fixed model or import a matching local
+ONNX file. The application does not redistribute these weights.
+See docs/licenses/AI-MODELS.md for size, SHA256, source, and limitations.
+
+Offline assistant: Qwen/Qwen3-1.7B-GGUF, Apache License 2.0.
+Copyright 2025 Alibaba Cloud.
+Official repository: https://huggingface.co/Qwen/Qwen3-1.7B-GGUF
+Pinned commit: 90862c4b9d2787eaed51d12237eafdfe7c5f6077
+File: Qwen3-1.7B-Q8_0.gguf
+Size: 1,834,426,016 bytes
+SHA256: 061B54DAADE076B5D3362DAC252678D17DA8C68F07560BE70818CACE6590CB1A
+License text: docs/licenses/Qwen3-1.7B-GGUF-LICENSE.txt
+Model provenance and scope: docs/licenses/ASSISTANT-MODELS.md
+Verification status: runtime execution passed, but incorrect suggestions were
+observed and real answer quality failed acceptance. Not a recommended model.
+
+Additional candidate: Qwen/Qwen3-4B-GGUF, Apache License 2.0.
+Copyright 2025 Alibaba Cloud.
+Official repository: https://huggingface.co/Qwen/Qwen3-4B-GGUF
+Pinned commit: bc640142c66e1fdd12af0bd68f40445458f3869b
+File: Qwen3-4B-Q4_K_M.gguf
+Size: 2,497,280,256 bytes
+SHA256: 7485FE6F11AF29433BC51CAB58009521F205840F5B4AE3A32FA7F92E8534FDF5
+License text: docs/licenses/Qwen3-4B-GGUF-LICENSE.txt
+Verification status: evaluation in progress; runtime and answer quality
+acceptance are pending. Not presented as a recommendation or a passed model.
+
+The assistant accepts a user-selected local GGUF for CPU inference; it does
+not automatically download models or use an online question-answering API.
+The 1.7B model was downloaded and run locally; the 4B candidate is under
+evaluation by the main task. Model weights
+are not included in the repository, installer, or Release attachments.
+Knowledge summaries are deterministic event aggregation, not model training
+or fine-tuning. Neither a downloaded model nor a successful inference alone
+establishes answer quality or readiness for an official 3.0.0 release.

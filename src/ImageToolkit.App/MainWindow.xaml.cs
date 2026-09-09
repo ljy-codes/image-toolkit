@@ -88,7 +88,7 @@ public partial class MainWindow : Window
 
     private async void OnWindowClosing(object? sender, CancelEventArgs e)
     {
-        if (_closeApproved || !_viewModel.HasActiveWork)
+        if (_closeApproved || (!_viewModel.HasActiveWork && _viewModel.Assistant is null))
         {
             return;
         }
