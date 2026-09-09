@@ -56,7 +56,10 @@ internal static class Program
                 TopP = 0.8f,
                 TopK = 20,
                 MinP = 0f,
-                PresencePenalty = 1.5f
+                PresencePenalty = 1.5f,
+                Grammar = request.StructuredAnswer && AssistantAnswerProtocol.IsStructuredPrompt(request.Prompt)
+                    ? new Grammar(AssistantAnswerProtocol.GetGrammar(request.Prompt), "root")
+                    : null
             };
             var inference = new InferenceParams
             {
@@ -122,5 +125,5 @@ internal static class Program
         return exitCode;
     }
 
-    private sealed record Request(string ModelPath, string Prompt, int MaxTokens);
+    private sealed record Request(string ModelPath, string Prompt, int MaxTokens, bool StructuredAnswer = false);
 }

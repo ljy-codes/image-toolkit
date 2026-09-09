@@ -4,6 +4,25 @@ namespace ImageToolkit.App.Tests;
 
 public sealed class UiPolishTests
 {
+    [Fact]
+    public void Knowledge_model_answers_have_collapsed_selectable_evidence_and_explicit_model_setup()
+    {
+        XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var doc = XDocument.Load(Source("Views/AssistantPanel.xaml"));
+        var evidence = Assert.Single(doc.Descendants(p + "Expander"),
+            e => (string?)e.Attribute(x + "Name") == "AnswerEvidence");
+        Assert.Equal("False", (string?)evidence.Attribute("IsExpanded"));
+        Assert.Contains("HasEvidence", (string?)evidence.Attribute("Visibility"));
+        var content = Assert.Single(evidence.Descendants(p + "TextBox"));
+        Assert.Equal("{Binding EvidenceDetails}", (string?)content.Attribute("Text"));
+        Assert.Equal("True", (string?)content.Attribute("IsReadOnly"));
+        Assert.Contains(doc.Descendants(p + "Button"),
+            e => (string?)e.Attribute("Command") == "{Binding OpenModelSettingsCommand}");
+        var conversation = Assert.Single(doc.Descendants(p + "ListBox"),
+            e => (string?)e.Attribute(x + "Name") == "ConversationList");
+        Assert.Equal("Pixel", (string?)conversation.Attribute("VirtualizingPanel.ScrollUnit"));
+    }
     private static string Source(string relative) => Path.GetFullPath(Path.Combine(
         AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "ImageToolkit.App", relative));
 
@@ -33,7 +52,7 @@ public sealed class UiPolishTests
             Assert.Contains(style.Descendants(p + "Trigger"), e => (string?)e.Attribute("Property") == state);
         var stamp = Assert.Single(doc.Descendants(p + "TextBlock"),
             e => (string?)e.Attribute(x + "Name") == "BuildStamp");
-        Assert.Equal("3.0.0 · 0909", (string?)stamp.Attribute("Text"));
+        Assert.Equal("3.1.0", (string?)stamp.Attribute("Text"));
         Assert.Equal("12", (string?)stamp.Attribute("FontSize"));
         Assert.Equal("{DynamicResource TextSecondaryBrush}", (string?)stamp.Attribute("Foreground"));
     }

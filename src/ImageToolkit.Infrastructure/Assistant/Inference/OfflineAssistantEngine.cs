@@ -59,7 +59,13 @@ public sealed class OfflineAssistantEngine : IOfflineAssistantEngine
             });
             // Drain continuously with a fixed buffer. Never accumulate or expose native token logs.
             stderr = DrainAsync(process.StandardError, drainCancellation.Token);
-            var request = JsonSerializer.Serialize(new { ModelPath = path, Prompt = prompt, MaxTokens = 512 });
+            var request = JsonSerializer.Serialize(new
+            {
+                ModelPath = path,
+                Prompt = prompt,
+                MaxTokens = 512,
+                StructuredAnswer = AssistantAnswerProtocol.IsStructuredPrompt(prompt)
+            });
             await process.StandardInput.WriteLineAsync(request.AsMemory(), linked.Token).ConfigureAwait(false);
             await process.StandardInput.FlushAsync(linked.Token).ConfigureAwait(false);
             process.StandardInput.Close();

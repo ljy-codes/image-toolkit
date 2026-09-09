@@ -190,7 +190,7 @@
                         Text="本地图片工作台" />
                     <TextBlock x:Name="BuildStamp" Margin="0,8,0,0"
                                FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
-                               Text="3.0.0 · 0909" AutomationProperties.Name="构建版本 3.0.0，0909"
+                               Text="3.1.0" AutomationProperties.Name="构建版本 3.1.0"
                                ToolTip="未公开版本 · 9 月 9 日 UI 构建" />
                 </StackPanel>
 
@@ -328,7 +328,7 @@
                         Style="{StaticResource AssistantEntryButton}"
                         Content="AI"
                         AutomationProperties.Name="AI 离线助手"
-                        ToolTip="AI 离线助手 · 使用指导、问题反馈与个人知识库（3.0.0）" />
+                        ToolTip="AI 离线助手 · 知识库与本地模型协同问答（3.1.0）" />
                 </Grid>
             </Grid>
         </Border>

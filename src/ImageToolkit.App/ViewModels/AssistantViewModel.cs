@@ -7,7 +7,11 @@ using ImageToolkit.Domain.Models;
 
 namespace ImageToolkit.App.ViewModels;
 
-public sealed record AssistantMessage(string Role, string Text, DateTimeOffset Time);
+public sealed record AssistantMessage(string Role, string Text, DateTimeOffset Time)
+{
+    public string? EvidenceDetails { get; init; }
+    public bool HasEvidence => !string.IsNullOrEmpty(EvidenceDetails);
+}
 public sealed record AssistantDeleteKind(string Label, KnowledgeKind? Kind);
 public sealed record AssistantDeletePeriod(string Label, string Key);
 public sealed record AssistantKnowledgeRecord(string Kind, string Text, DateTimeOffset LastSeen, long Count);
@@ -115,6 +119,7 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
                 return;
             }
             SetProperty(ref _isEnabled, value);
+            if (!value) InvalidateAnswerRules();
             if (!_applyingPreferences) QueuePreferencesSave();
             if (!value && !IsDownloadActive) Track(StopOperationsAsync());
             Status = value ? "已启用 · 完全离线" : "助手已禁用 · 可查看说明和个人知识";
@@ -192,11 +197,14 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
         SavePreferenceCommand.NotifyCanExecuteChanged();
         RefreshKnowledgeCommand.NotifyCanExecuteChanged();
         ShowHelpCommand.NotifyCanExecuteChanged();
+        OpenModelSettingsCommand.NotifyCanExecuteChanged();
         NotifyDownloadCommands();
     }
 
     [RelayCommand] private void Toggle() => IsOpen = !IsOpen;
     [RelayCommand] private void Close() => IsOpen = false;
+    [RelayCommand(CanExecute = nameof(CanShowHelp))]
+    private void OpenModelSettings() { SelectedAssistantTab = 2; IsOpen = true; }
     [RelayCommand] private Task CancelAsync() => _stopped ? Task.CompletedTask :
         IsDownloadActive ? CancelDownloadAsync() : Track(StopOperationsAsync());
     private bool CanShowHelp() => !_stopped;
@@ -245,9 +253,12 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
         var question = Question.Trim();
         if (question.Length == 0) { Status = "请输入图片处理问题"; return; }
         var memoryEpoch = _memoryEpoch;
+        var rulesRevision = _answerRulesRevision;
         Question = "";
         AddMessage("我", question);
         string answer;
+        PreparedAssistantPrompt? prepared = null;
+        var completionStatus = "助手未启用 · 当前仅提供本地说明";
         if (!IsEnabled)
         {
             answer = AssistantPromptBuilder.LocalHelp(question);
@@ -255,43 +266,21 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
         else
         {
             Status = _coordinator.IsImageWorkActive ? "等待图片任务结束 · 可以继续输入" : "正在准备离线问答";
-            answer = await RunOnOwnerWithAssistantLeaseAsync(async lease =>
-            {
-                EnsureCurrent(epoch, lease);
-                if (!IsEnabled) throw new OperationCanceledException(lease);
-                var model = await _models.GetStatusAsync(lease);
-                EnsureCurrent(epoch, lease);
-                ModelStatus = FormatModel(model);
-                if (!model.Installed) return AssistantPromptBuilder.LocalHelp(question);
-                var knowledge = await ReadPromptKnowledgeAsync(question, lease);
-                EnsureCurrent(epoch, lease);
-                string? parameters = null;
-                try
-                {
-                    if (CurrentRequestProvider is not null)
-                        parameters = AssistantPromptBuilder.DescribeRequest(CurrentRequestProvider());
-                }
-                catch { /* Invalid/unavailable editor parameters are never required for help. */ }
-                Status = "本机模型回答中 · 可取消";
-                var generated = await _engine.GenerateAsync(AssistantPromptBuilder.Build(question, parameters, knowledge), lease);
-                EnsureCurrent(epoch, lease); // Image priority can cancel only the coordinator's inner token.
-                if (!AssistantAnswerValidator.HasConsistentUnitConversions(generated))
-                    return AssistantPromptBuilder.LocalHelp(question) +
-                        "\n本次模型的体积换算未通过本地校验，错误回答已隐藏，请重新提问。";
-                return generated;
-            }, ct);
+            (answer, prepared, completionStatus) = await AnswerWithGuardrailsAsync(question, ct, epoch);
         }
         EnsureCurrent(epoch, ct);
+        if (rulesRevision != _answerRulesRevision) throw new OperationCanceledException(ct);
         var suffix = "\n建议需人工确认；助手不会自动修改参数。";
         answer = AssistantPromptBuilder.Limit(answer, MaxAnswerLength - suffix.Length) + suffix;
-        AddMessage(answer.StartsWith("本地使用说明", StringComparison.Ordinal) ? "本地说明" : "离线助手", answer);
-        Status = "回答完成 · 建议需人工确认";
+        AddMessage(prepared is null ? "本地说明" : "离线助手", answer, prepared?.EvidenceDetails);
+        Status = completionStatus;
         if (IsEnabled && RememberHabits && memoryEpoch == _memoryEpoch)
         {
             await _dataGate.WaitAsync(ct);
             try
             {
                 EnsureCurrent(epoch, ct);
+                if (rulesRevision != _answerRulesRevision) throw new OperationCanceledException(ct);
                 if (RememberHabits && memoryEpoch == _memoryEpoch)
                     await _store.RecordAsync(KnowledgeKind.Conversation,
                         // Fits the store's 4096 character / 8192 UTF-8 byte limits, including Chinese.
@@ -302,39 +291,25 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
         }
     }, "问答失败 · 可稍后重试，本次未修改任何参数");
 
-    private async Task<IReadOnlyList<KnowledgeEntry>> ReadPromptKnowledgeAsync(string question, CancellationToken ct)
+    private async Task<(IReadOnlyList<KnowledgeEntry> Entries, bool Unavailable, AssistantAnswerRules Rules)> ReadPromptKnowledgeAsync(string question, CancellationToken ct)
     {
         await _dataGate.WaitAsync(ct);
         try
         {
+            // Keep the bounded store read; rank off the UI thread without adding an embedding model.
             var related = await _store.ReadAsync(question, 8, ct);
-            // The store caps distinct texts at 5000. A recent-only window lets a burst of
-            // feedback hide durable preferences; literal question matching is only a ranking aid.
             var stored = await _store.ReadAsync(null, 5000, ct);
-            ct.ThrowIfCancellationRequested();
-            var candidates = stored.Concat(related).DistinctBy(e => e.Id).ToArray();
-            var relatedIds = related.Select(e => e.Id).ToHashSet();
-            KnowledgeEntry[] ForKind(KnowledgeKind kind) => candidates
-                .Where(e => e.Kind == kind)
-                // Corrections/new preferences outrank old literal matches. For feedback and
-                // habits, use matching records first, then fall back to recent records.
-                .OrderByDescending(e => kind != KnowledgeKind.Preference && relatedIds.Contains(e.Id))
-                .ThenByDescending(e => e.LastSeen)
-                .ThenByDescending(e => e.Count)
-                .ToArray();
-            var preferences = ForKind(KnowledgeKind.Preference);
-            var feedback = ForKind(KnowledgeKind.Feedback);
-            var habits = ForKind(KnowledgeKind.Habit);
-            // Reserve 3/2/1 slots so no available kind is crowded out. Reclaim unused slots
-            // in preference-first order; only these bounded references enter the prompt.
-            return preferences.Take(3).Concat(feedback.Take(2)).Concat(habits.Take(1))
-                .Concat(preferences).Concat(feedback).Concat(habits)
-                .DistinctBy(e => e.Id).Take(AssistantPromptBuilder.MaxKnowledgeItems)
-                .OrderBy(e => e.Kind == KnowledgeKind.Preference ? 0 : e.Kind == KnowledgeKind.Feedback ? 1 : 2)
-                .ToArray();
+            return await Task.Run(() =>
+            {
+                var selected = AssistantKnowledgeRetriever.Select(question, stored.Concat(related), ct);
+                // Resolve restrictions from the full bounded preference snapshot, not just top-six hits.
+                var rules = AssistantAnswerRules.Resolve(question, stored);
+                ct.ThrowIfCancellationRequested();
+                return (selected, false, rules);
+            }, ct);
         }
         catch (OperationCanceledException) { throw; }
-        catch { Status = "知识库读取失败 · 本次不使用个人知识"; return []; }
+        catch { return ([], true, AssistantAnswerRules.Resolve(question, [])); }
         finally { _dataGate.Release(); }
     }
 
@@ -356,6 +331,7 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
             {
                 EnsureCurrent(epoch, _lifetime.Token);
                 await _store.RecordAsync(kind, text, _lifetime.Token);
+                if (kind == KnowledgeKind.Preference) InvalidateAnswerRules();
                 if (kind == KnowledgeKind.Feedback && FeedbackText.Trim() == text) FeedbackText = "";
                 if (kind == KnowledgeKind.Preference && PreferenceText.Trim() == text) PreferenceText = "";
                 Status = "已主动保存到本机个人知识库";
@@ -444,6 +420,7 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
             "只影响个人知识，不影响旧配置、预设或模型。是否继续？", "清理个人知识"))
             return Task.CompletedTask;
         _deleting = true;
+        InvalidateAnswerRules();
         NotifyCommands();
         return Track(SafeAsync(async () =>
         {
@@ -529,26 +506,28 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
     }, "删除语言模型失败 · 请稍后重试");
 
     private Task<T> RunOnOwnerWithAssistantLeaseAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken ct) =>
-        _coordinator.RunAssistantAsync(lease =>
-        {
+        _coordinator.RunAssistantAsync(lease => RunOnOwnerAsync(() => action(lease), lease), ct);
+
+    private Task<T> RunOnOwnerAsync<T>(Func<Task<T>> action, CancellationToken ct)
+    {
             // The coordinator resumes queued leases on a pool thread. Editor access, dialogs and
             // bound properties must still run on the VM's owning WPF synchronization context.
             if (_ownerContext is null || ReferenceEquals(_ownerContext, SynchronizationContext.Current))
-                return action(lease);
+                return action();
             var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
             _ownerContext.Post(async _ =>
             {
                 try
                 {
-                    lease.ThrowIfCancellationRequested();
-                    completion.TrySetResult(await action(lease));
+                    ct.ThrowIfCancellationRequested();
+                    completion.TrySetResult(await action());
                 }
-                catch (OperationCanceledException) { completion.TrySetCanceled(lease); }
+                catch (OperationCanceledException) { completion.TrySetCanceled(ct); }
                 catch (Exception exception) { completion.TrySetException(exception); }
             }, null);
             // The posted async boundary is fully represented by this task and awaited on shutdown.
             return completion.Task;
-        }, ct);
+    }
 
     private Task StartOperationAsync(Func<CancellationToken, int, Task> action, string failure)
     {
@@ -605,10 +584,11 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
         if (_stopped || epoch != _epoch) throw new OperationCanceledException(ct);
     }
 
-    private void AddMessage(string role, string text)
+    private void AddMessage(string role, string text, string? evidenceDetails = null)
     {
         while (Messages.Count >= MaxMessages) Messages.RemoveAt(0);
-        Messages.Add(new(role, AssistantPromptBuilder.Limit(text, MaxAnswerLength), DateTimeOffset.Now));
+        Messages.Add(new(role, AssistantPromptBuilder.Limit(text, MaxAnswerLength), DateTimeOffset.Now)
+            { EvidenceDetails = evidenceDetails });
     }
 
     private async Task SafeAsync(Func<Task> action, string failure)
@@ -633,6 +613,7 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
     private async Task ShutdownCoreAsync()
     {
         _stopped = true;
+        InvalidateAnswerRules();
         // Persist a resumable checkpoint before cancelling the application's lifetime.
         if (IsDownloadActive && _downloader is IResumableAssistantModelDownloader resumable)
         {

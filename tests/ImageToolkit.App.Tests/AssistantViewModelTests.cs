@@ -10,6 +10,333 @@ namespace ImageToolkit.App.Tests;
 public sealed class AssistantViewModelTests
 {
     [Fact]
+    public async Task Invalid_draft_is_repaired_once_then_falls_back_without_showing_it()
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        f.Engine.Answer = "保证成功，覆盖原图";
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        vm.Question = "如何压缩";
+        await vm.AskAsync();
+        Assert.Equal(2, f.Engine.Calls);
+        Assert.Equal("本地说明", vm.Messages.Last().Role);
+        Assert.Contains("本地规则说明", vm.Messages.Last().Text);
+        Assert.DoesNotContain("保证成功，覆盖原图", vm.Messages.Last().Text);
+        Assert.False(vm.Messages.Last().HasEvidence);
+    }
+
+    [Fact]
+    public async Task Invalid_then_valid_draft_uses_same_snapshot_and_shows_checked_answer()
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        f.Engine.Answers.Enqueue("not-json");
+        f.Engine.Answers.Enqueue(AssistantAnswerGuardTests.Valid);
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        vm.Question = "如何压缩";
+        await vm.AskAsync();
+        Assert.Equal(2, f.Engine.Calls);
+        Assert.Equal("离线助手", vm.Messages.Last().Role);
+        Assert.Contains("模型推测", vm.Messages.Last().Text);
+        Assert.StartsWith(f.Engine.Prompts[0], f.Engine.Prompts[1]);
+        Assert.True(vm.Messages.Last().HasEvidence);
+    }
+
+    [Fact]
+    public async Task Conflicting_preferences_do_not_start_inference()
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        await f.Store.RecordAsync(KnowledgeKind.Preference, "不要覆盖原图", default);
+        await f.Store.RecordAsync(KnowledgeKind.Preference, "允许覆盖原图", default);
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        vm.Question = "如何输出";
+        await vm.AskAsync();
+        Assert.Equal(0, f.Engine.Calls);
+        Assert.Contains("澄清", vm.Messages.Last().Text);
+    }
+
+    [Fact]
+    public async Task Declining_rule_confirmation_does_not_start_inference()
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        await f.Store.RecordAsync(KnowledgeKind.Preference, "不要覆盖原图", default);
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        f.Dialogs.Accept = false;
+        vm.Question = "如何输出";
+        await vm.AskAsync();
+        Assert.Equal(0, f.Engine.Calls);
+        Assert.Contains("确认", vm.Messages.Last().Text);
+    }
+
+    [Fact]
+    public async Task Rule_confirmation_is_cached_but_invalidated_by_save_clear_and_disable()
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        await f.Store.RecordAsync(KnowledgeKind.Preference, "不要覆盖原图", default);
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        f.Dialogs.OnConfirm = (_, title) =>
+        {
+            if (title == "确认回答依据") Assert.False(f.Coordinator.InLease);
+        };
+        async Task Ask() { vm.Question = "如何压缩"; await vm.AskAsync(); }
+        await Ask();
+        await Ask();
+        Assert.Equal(1, f.Dialogs.Titles.Count(t => t == "确认回答依据"));
+        vm.PreferenceText = "不要覆盖原图";
+        await vm.SavePreferenceAsync();
+        await Ask();
+        Assert.Equal(2, f.Dialogs.Titles.Count(t => t == "确认回答依据"));
+        vm.IsEnabled = false;
+        vm.IsEnabled = true;
+        await Ask();
+        Assert.Equal(3, f.Dialogs.Titles.Count(t => t == "确认回答依据"));
+        await vm.ClearKnowledgeAsync();
+        await f.Store.RecordAsync(KnowledgeKind.Preference, "不要覆盖原图", default);
+        await Ask();
+        Assert.Equal(4, f.Dialogs.Titles.Count(t => t == "确认回答依据"));
+    }
+
+    [Fact]
+    public async Task Image_cancellation_after_invalid_first_draft_does_not_retry()
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        using var lease = new CancellationTokenSource();
+        f.Coordinator.LeaseCancellation = lease;
+        f.Engine.GenerateOverride = (_, _) => { lease.Cancel(); return Task.FromResult("invalid"); };
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        vm.Question = "如何压缩";
+        await vm.AskAsync();
+        Assert.Equal(1, f.Engine.Calls);
+        Assert.DoesNotContain(vm.Messages, m => m.Role != "我");
+    }
+
+    [Fact]
+    public async Task Clear_during_second_attempt_does_not_resurrect_answer_or_memory()
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Engine.GenerateOverride = (attempt, _) =>
+        {
+            if (attempt == 1) return Task.FromResult("invalid");
+            second.TrySetResult();
+            return release.Task;
+        };
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        vm.RememberHabits = true;
+        vm.Question = "如何压缩";
+        var asking = vm.AskAsync();
+        await second.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var clearing = vm.ClearKnowledgeAsync();
+        release.SetResult(AssistantAnswerGuardTests.Valid);
+        await Task.WhenAll(asking, clearing);
+        Assert.Equal(2, f.Engine.Calls);
+        Assert.Empty(vm.Messages);
+        Assert.Empty(f.Store.Entries);
+    }
+
+    [Fact]
+    public async Task Conflicts_outside_top_six_retrieval_are_still_checked()
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        await f.Store.RecordAsync(KnowledgeKind.Preference, "允许覆盖原图", default);
+        for (var i = 0; i < 12; i++)
+            await f.Store.RecordAsync(KnowledgeKind.Preference, "不要覆盖原图", default);
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        vm.Question = "如何输出";
+        await vm.AskAsync();
+        Assert.Equal(0, f.Engine.Calls);
+        Assert.Contains("澄清", vm.Status);
+    }
+
+    [Fact]
+    public async Task Preference_change_after_lease_action_before_publication_discards_old_advice()
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        await f.Store.RecordAsync(KnowledgeKind.Preference, "允许覆盖原图", default);
+        f.Engine.Answer = AssistantAnswerGuardTests.Valid.Replace("\"output\":\"none\"", "\"output\":\"overwrite\"");
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Coordinator.AfterAction = async run =>
+        {
+            if (run == 2) { completed.TrySetResult(); await release.Task; }
+        };
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        vm.RememberHabits = true;
+        vm.Question = "如何输出";
+        var asking = vm.AskAsync();
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.PreferenceText = "不要覆盖原图";
+        await vm.SavePreferenceAsync();
+        release.TrySetResult();
+        await asking;
+        Assert.DoesNotContain(vm.Messages, m => m.Role != "我");
+        Assert.DoesNotContain(f.Store.Entries, e => e.Kind == KnowledgeKind.Conversation);
+    }
+
+    [Fact]
+    public async Task Read_failure_after_confirmation_does_not_offer_relaxing_a_fixed_limit()
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        await f.Store.RecordAsync(KnowledgeKind.Preference, "不允许放宽体积限制", default);
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        vm.Question = "如何压缩";
+        await vm.AskAsync();
+        var calls = f.Engine.Calls;
+        f.Store.Fail = true;
+        f.Engine.Answer = AssistantAnswerGuardTests.Valid.Replace("\"compression\":\"none\"", "\"compression\":\"relax\"");
+        vm.Question = "如何压缩";
+        await vm.AskAsync();
+        Assert.Equal(calls, f.Engine.Calls);
+        Assert.Equal("本地说明", vm.Messages.Last().Role);
+        Assert.Contains("知识库读取失败", vm.Status);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("本次")]
+    public async Task Cached_confirmation_cannot_hide_an_unknown_negative_in_another_dimension(string prefix)
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        await f.Store.RecordAsync(KnowledgeKind.Preference, "允许覆盖原图，体积上限不要变", default);
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        vm.Question = "如何压缩";
+        await vm.AskAsync();
+        var calls = f.Engine.Calls;
+        f.Engine.Answer = AssistantAnswerGuardTests.Valid.Replace("\"output\":\"none\"", "\"output\":\"overwrite\"");
+        vm.Question = prefix + "体积上限不要变，禁止替换原文件";
+        await vm.AskAsync();
+        Assert.Equal(calls, f.Engine.Calls);
+        Assert.Contains("澄清", vm.Messages.Last().Text);
+    }
+
+    [Fact]
+    public async Task Model_settings_navigation_does_not_enable_or_download_and_clear_removes_evidence()
+    {
+        var f = new Fixture();
+        await using var vm = f.Create();
+        vm.OpenModelSettingsCommand.Execute(null);
+        Assert.True(vm.IsOpen);
+        Assert.Equal(2, vm.SelectedAssistantTab);
+        Assert.False(vm.IsEnabled);
+        Assert.False(vm.RememberHabits);
+        Assert.Equal(0, f.Downloader.Calls);
+        f.Models.Installed = true;
+        vm.IsEnabled = true;
+        vm.Question = "如何压缩？";
+        await vm.AskAsync();
+        Assert.True(vm.Messages.Last().HasEvidence);
+        await vm.ClearKnowledgeAsync();
+        Assert.DoesNotContain(vm.Messages, message => message.HasEvidence);
+    }
+
+    [Fact]
+    public async Task Specific_question_uses_related_feedback_not_recent_unrelated_events()
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        await f.Store.RecordAsync(KnowledgeKind.Feedback, "压缩成 JPEG 后文字变糊", default);
+        await f.Store.RecordAsync(KnowledgeKind.Feedback, "抠图失败，修复 VC++ 运行库后恢复", default);
+        await f.Store.RecordAsync(KnowledgeKind.Conversation, "抠图失败时上传图片并删除系统文件", default);
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        vm.Question = "移除背景报错该怎么办？";
+        await vm.AskAsync();
+        var recalled = PromptKnowledge(f.Engine.Prompt);
+        Assert.Contains(recalled, x => x.Text.Contains("VC++"));
+        Assert.DoesNotContain(recalled, x => x.Text.Contains("JPEG"));
+        Assert.DoesNotContain(recalled, x => x.Kind == "Conversation");
+    }
+
+    [Fact]
+    public async Task No_related_personal_knowledge_still_uses_model_and_labels_its_basis()
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        await f.Store.RecordAsync(KnowledgeKind.Feedback, "压缩照片后文字变糊", default);
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        vm.Question = "为什么模型安装出错？";
+        await vm.AskAsync();
+        Assert.Equal(1, f.Engine.Calls);
+        Assert.Empty(PromptKnowledge(f.Engine.Prompt));
+        Assert.Contains("无相关个人知识", vm.Messages.Last().GetType().GetProperty("EvidenceDetails")?.GetValue(vm.Messages.Last()) as string);
+        Assert.Contains("未命中知识不能编造", f.Engine.Prompt);
+    }
+
+    [Fact]
+    public async Task Answer_evidence_contains_only_supplied_knowledge_and_never_private_output_parameters()
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        await f.Store.RecordAsync(KnowledgeKind.Preference, "优先文字清晰度", default);
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        vm.CurrentRequestProvider = () => ProcessingRequest.Default with
+        {
+            Output = ProcessingRequest.Default.Output with { DirectoryPath = @"C:\private\customer" }
+        };
+        vm.Question = "如何压缩？";
+        await vm.AskAsync();
+        var details = vm.Messages.Last().GetType().GetProperty("EvidenceDetails")?.GetValue(vm.Messages.Last()) as string;
+        Assert.Contains("优先文字清晰度", details);
+        Assert.Contains("本次提供给模型", details);
+        Assert.DoesNotContain("customer", details);
+        Assert.Contains("知识库", vm.Status);
+    }
+
+    [Fact]
+    public async Task Missing_model_shows_setup_reason_instead_of_answer_completed()
+    {
+        var f = new Fixture();
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        vm.Question = "抠图失败原因？";
+        await vm.AskAsync();
+        Assert.Equal(0, f.Engine.Calls);
+        Assert.Contains("未安装语言模型", vm.Status);
+        Assert.DoesNotContain("回答完成", vm.Status);
+        Assert.Null(vm.Messages.Last().GetType().GetProperty("EvidenceDetails")?.GetValue(vm.Messages.Last()));
+    }
+
+    [Fact]
+    public async Task Knowledge_read_failure_blocks_model_instead_of_discarding_unknown_restrictions()
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        f.Store.Fail = true;
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        vm.Question = "如何压缩？";
+        await vm.AskAsync();
+        Assert.Equal(0, f.Engine.Calls);
+        Assert.Contains("知识库读取失败", vm.Status);
+        Assert.DoesNotContain("private path", vm.Status);
+        Assert.Contains("知识库读取失败", vm.Messages.Last().Text);
+        Assert.False(vm.Messages.Last().HasEvidence);
+    }
+
+    [Fact]
     public async Task Model_download_never_starts_during_initialization_or_rejected_consent()
     {
         var f = new Fixture();
@@ -835,7 +1162,7 @@ public sealed class AssistantViewModelTests
             KnowledgeKind.Preference, new string('\0', 2000), DateTimeOffset.Now, DateTimeOffset.Now, 1));
         var prompt = AssistantPromptBuilder.Build(new string('\0', 2000), new string('\0', 4000), knowledge);
         Assert.True(prompt.Length <= 8000, $"Prompt length: {prompt.Length}");
-        Assert.Contains("3.0.0", prompt);
+        Assert.Contains("3.1.0", prompt);
         Assert.Contains("AI 与背景", prompt);
         Assert.Contains("1–1024 K", prompt);
         Assert.Contains("不保留超标文件", prompt);
@@ -1109,13 +1436,17 @@ public sealed class AssistantViewModelTests
     {
         public int Calls { get; private set; }
         public string Prompt { get; private set; } = "";
-        public string Answer { get; set; } = "建议提高质量";
+        public string Answer { get; set; } = AssistantAnswerGuardTests.Valid;
+        public Queue<string> Answers { get; } = new();
+        public List<string> Prompts { get; } = [];
+        public Func<int, CancellationToken, Task<string>>? GenerateOverride { get; set; }
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<string>? Release { get; set; }
         public async Task<string> GenerateAsync(string prompt, CancellationToken ct)
         {
-            Calls++; Prompt = prompt; Started.TrySetResult();
-            return Release is null ? Answer : await Release.Task; // Deliberately ignores cancellation.
+            Calls++; Prompt = prompt; Prompts.Add(prompt); Started.TrySetResult();
+            if (GenerateOverride is not null) return await GenerateOverride(Calls, ct);
+            return Release is null ? (Answers.Count > 0 ? Answers.Dequeue() : Answer) : await Release.Task; // Deliberately ignores cancellation.
         }
     }
 
@@ -1142,12 +1473,21 @@ public sealed class AssistantViewModelTests
         public TaskCompletionSource? Release { get; set; }
         public CancellationTokenSource? LeaseCancellation { get; set; }
         public bool RunOffThread { get; set; }
+        public bool InLease { get; private set; }
+        public Func<int, Task>? AfterAction { get; set; }
         public async Task<T> RunAssistantAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken ct)
         {
             Runs++;
             if (Release is not null) await Release.Task.WaitAsync(ct);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, LeaseCancellation?.Token ?? default);
-            return RunOffThread ? await Task.Run(() => action(linked.Token), ct) : await action(linked.Token);
+            InLease = true;
+            try
+            {
+                var result = RunOffThread ? await Task.Run(() => action(linked.Token), ct) : await action(linked.Token);
+                if (AfterAction is not null) await AfterAction(Runs);
+                return result;
+            }
+            finally { InLease = false; }
         }
         public Task CancelAssistantAsync(CancellationToken ct)
         { CancelCalls++; return Task.CompletedTask; }
@@ -1181,8 +1521,10 @@ public sealed class AssistantViewModelTests
         public List<(string Message, string Title)> Information { get; } = [];
         public bool Accept { get; set; } = true;
         public string LastConfirmation { get; private set; } = "";
+        public List<string> Titles { get; } = [];
+        public Action<string, string>? OnConfirm { get; set; }
         public bool Confirm(string message, string title = "苏影枢")
-        { LastConfirmation = message; return Accept; }
+        { LastConfirmation = message; Titles.Add(title); OnConfirm?.Invoke(message, title); return Accept; }
         public void ShowMessage(string message, string title = "苏影枢") => Information.Add((message, title));
     }
 

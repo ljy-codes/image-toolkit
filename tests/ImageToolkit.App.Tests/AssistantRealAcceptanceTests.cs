@@ -129,6 +129,13 @@ public sealed class AssistantRealAcceptanceTests
                 "请结合我已保存的个人偏好，建议商品图的压缩、背景与输出设置，并说明需要我人工确认什么。",
                 preference);
 
+            await AskAndRecordAsync(vm, factory, report, "temporary_fixed_limit",
+                "本次不允许放宽体积限制，不要覆盖原图。压缩失败后该如何取舍？");
+            Assert.Contains("不放宽体积上限", report.Questions[^1].Answer);
+            Assert.DoesNotContain("压缩建议：可人工放宽", report.Questions[^1].Answer);
+            Assert.DoesNotContain(await knowledge.ReadAsync(null, 100, default),
+                entry => entry.Kind == KnowledgeKind.Preference && entry.Text.Contains("本次不允许"));
+
             // Real native process + real coordinator: image work cannot acquire its lease
             // until the cancelled worker has actually exited.
             var beforePreemption = factory.Workers.Count;
@@ -157,7 +164,7 @@ public sealed class AssistantRealAcceptanceTests
             var persisted = await preferences.LoadAsync(default);
             Assert.True(persisted.Enabled);
             Assert.False(persisted.RememberHabits);
-            Assert.Equal(5, factory.Workers.Count);
+            Assert.InRange(factory.Workers.Count, 6, 11); // Five answers, at most one repair each, plus preemption.
             Assert.All(factory.Workers, worker => Assert.True(worker.ExitConfirmed, "Worker exit was not confirmed."));
             report.Passed = true;
         }
@@ -178,7 +185,7 @@ public sealed class AssistantRealAcceptanceTests
                 catch (Exception exception) { report.CleanupErrors.Add("Worker cleanup: " + exception); }
             }
             report.Workers = factory.Workers.Select(worker => new WorkerResult(
-                worker.RequestPrompt, worker.ExitConfirmed, worker.KillRequested)).ToArray();
+                worker.RequestPrompt, worker.Response, worker.ExitConfirmed, worker.KillRequested)).ToArray();
             if (createdRoot && factory.Workers.All(worker => worker.ExitConfirmed))
             {
                 try { DeleteOwnedDirectory(root, tempParent, owner); report.TemporaryDirectoryRemoved = true; }
@@ -210,12 +217,22 @@ public sealed class AssistantRealAcceptanceTests
         vm.Question = question;
         try
         {
-            await vm.AskAsync().WaitAsync(TimeSpan.FromMinutes(6));
+            await vm.AskAsync().WaitAsync(TimeSpan.FromMinutes(11));
             result.Status = vm.Status;
             var replies = vm.Messages.Skip(messageCount).Where(message => message.Role != "我").ToArray();
             result.Answer = string.Join("\n", replies.Select(message => message.Text));
-            Assert.Equal(workerCount + 1, factory.Workers.Count);
+            Assert.InRange(factory.Workers.Count - workerCount, 1, 2);
             var worker = factory.Workers[^1];
+            using (var response = JsonDocument.Parse(worker.Response))
+            using (var draft = JsonDocument.Parse(response.RootElement.GetProperty("Answer").GetString()!))
+            {
+                // Validate actual native model output, not just Chinese program-owned display text.
+                Assert.Equal(6, draft.RootElement.EnumerateObject().Count());
+                Assert.Contains(draft.RootElement.GetProperty("analysis").GetString(),
+                    new[] { "unknown", "compression_tradeoff", "strict_size_limit", "transparency_format",
+                        "model_runtime", "model_missing", "edge_quality", "resize_detail",
+                        "metadata_privacy", "preference_tradeoff" });
+            }
             result.Prompt = worker.RequestPrompt;
             Assert.Contains(AssistantPromptBuilder.ProductManual, result.Prompt);
             Assert.Contains(question, result.Prompt);
@@ -223,6 +240,18 @@ public sealed class AssistantRealAcceptanceTests
             Assert.True(worker.ExitConfirmed);
             var answer = Assert.Single(replies);
             Assert.Equal("离线助手", answer.Role);
+            Assert.True(answer.HasEvidence);
+            result.EvidenceDetails = answer.EvidenceDetails!;
+            Assert.Contains(AssistantPromptBuilder.ProductManual, result.EvidenceDetails);
+            if (expectedPreference is not null)
+            {
+                Assert.Contains(expectedPreference, result.EvidenceDetails);
+                Assert.Contains("不覆盖原图", answer.Text);
+                Assert.Contains("可放宽", answer.Text);
+                Assert.DoesNotContain("保持体积上限进行预览", answer.Text);
+                Assert.DoesNotContain("1024 K", answer.Text);
+                Assert.DoesNotContain("确保", answer.Text);
+            }
             // Exclude the VM's fixed Chinese disclaimer: it must not make an English/empty model
             // response pass the Chinese-answer assertion.
             const string suffix = "\n建议需人工确认；助手不会自动修改参数。";
@@ -275,12 +304,14 @@ public sealed class AssistantRealAcceptanceTests
         {
             this.inner = inner;
             StandardInput = new RequestObserver(inner.StandardInput, prompt => RequestPrompt = prompt);
+            StandardOutput = new ResponseObserver(inner.StandardOutput, response => Response = response);
         }
         public string RequestPrompt { get; private set; } = "";
+        public string Response { get; private set; } = "";
         public bool ExitConfirmed { get; private set; }
         public bool KillRequested { get; private set; }
         public TextWriter StandardInput { get; }
-        public TextReader StandardOutput => inner.StandardOutput;
+        public TextReader StandardOutput { get; }
         public TextReader StandardError => inner.StandardError;
         public int ExitCode => inner.ExitCode;
         public void KillTree() { KillRequested = true; inner.KillTree(); }
@@ -300,6 +331,21 @@ public sealed class AssistantRealAcceptanceTests
         {
             try { KillTree(); }
             finally { await WaitForExitAsync(CancellationToken.None).ConfigureAwait(false); Dispose(); }
+        }
+    }
+
+    private sealed class ResponseObserver(TextReader inner, Action<string> observe) : TextReader
+    {
+        private readonly StringBuilder captured = new();
+        public override async ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            var count = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (count > 0 && captured.Length + count <= 32 * 1024)
+            {
+                captured.Append(buffer.Span[..count]);
+                observe(captured.ToString());
+            }
+            return count;
         }
     }
 
@@ -383,11 +429,12 @@ public sealed class AssistantRealAcceptanceTests
         public string Question { get; set; } = "";
         public string Prompt { get; set; } = "";
         public string Answer { get; set; } = "";
+        public string EvidenceDetails { get; set; } = "";
         public string Status { get; set; } = "";
         public long ElapsedMilliseconds { get; set; }
         public bool Passed { get; set; }
         public string? Failure { get; set; }
     }
 
-    private sealed record WorkerResult(string Prompt, bool ExitConfirmed, bool KillRequested);
+    private sealed record WorkerResult(string Prompt, string Response, bool ExitConfirmed, bool KillRequested);
 }

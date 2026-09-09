@@ -100,10 +100,16 @@ public sealed class AssistantPanelRenderTests
                     var vm = new AssistantViewModel(services, services, services, services, services, services, services, services);
                     vm.IsOpen = true;
                     vm.Messages.Add(new("我", "添加图片是什么意思？处理后会覆盖原图吗？", DateTimeOffset.Now));
-                    vm.Messages.Add(new("离线助手", "添加图片会将文件加入待处理列表。处理前请确认输出位置和覆盖设置，先预览再开始批处理。", DateTimeOffset.Now));
+                    vm.Messages.Add(new("离线助手", "添加图片会将文件加入待处理列表。处理前请确认输出位置和覆盖设置，先预览再开始批处理。", DateTimeOffset.Now)
+                    {
+                        EvidenceDetails = "本次提供给模型的参考（不代表每条均被采纳）\n" +
+                            string.Join("\n", Enumerable.Repeat("明确偏好：商品图优先清晰，不覆盖原图。", 30))
+                    });
                     vm.Messages.Add(new("本地说明", "这是本地使用说明，不是 AI 回答。模型下载需主动确认；问答仍在本机运行。", DateTimeOffset.Now));
                     vm.KnowledgeRecords.Add(new("明确偏好", "商品图优先输出透明背景 PNG，不覆盖原图。", DateTimeOffset.Now, 3));
                     view.DataContext = vm;
+                    // Materialize all three role fixtures even when the compact viewport scrolls.
+                    VirtualizingPanel.SetIsVirtualizing((ListBox)view.FindName("ConversationList"), false);
                     System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(
                         () => { }, System.Windows.Threading.DispatcherPriority.DataBind);
                     view.ApplyTemplate();
@@ -117,6 +123,22 @@ public sealed class AssistantPanelRenderTests
                     Assert.Equal(3, cards.Select(b => ((SolidColorBrush)b.Background).Color).Distinct().Count());
                     Assert.All(cards, card => Assert.True(card.ActualWidth <= 456, "Message card exceeds its viewport."));
                     Assert.Equal(3, tabs.Items.Cast<TabItem>().Select(t => ((SolidColorBrush)t.Tag).Color).Distinct().Count());
+                    var evidence = Assert.Single(Descendants(view).OfType<Expander>(),
+                        e => e.Name == "AnswerEvidence" && e.Visibility == Visibility.Visible);
+                    Assert.False(evidence.IsExpanded);
+                    evidence.IsExpanded = true;
+                    view.UpdateLayout();
+                    var evidenceText = Descendants(evidence).OfType<TextBox>().Single();
+                    Assert.True(evidenceText.IsReadOnly);
+                    Assert.InRange(evidenceText.ActualHeight, 1, 240);
+                    var conversation = (ListBox)view.FindName("ConversationList");
+                    var scroller = Descendants(conversation).OfType<ScrollViewer>().First();
+                    var headerY = evidence.TranslatePoint(new Point(), conversation).Y;
+                    scroller.ScrollToVerticalOffset(headerY);
+                    view.UpdateLayout();
+                    Assert.True(scroller.VerticalOffset > 0);
+                    DarkDialogTests.SaveImage(view, $"assistant-evidence-{(dark ? "dark" : "light")}");
+                    evidence.IsExpanded = false;
                     for (var i = 0; i < tabs.Items.Count; i++)
                     {
                         tabs.SelectedIndex = i;
