@@ -13,10 +13,27 @@ public interface IDesktopFilePicker
     Task<string?> PickConfigurationExportPathAsync(string suggestedFileName);
 
     Task<string?> PickAiModelPathAsync();
+
+    // Existing integrations need not offer report export.
+    Task<string?> PickAiDiagnosticExportPathAsync() => Task.FromResult<string?>(null);
 }
 
 public sealed class DesktopFilePicker : IDesktopFilePicker
 {
+    public Task<string?> PickAiDiagnosticExportPathAsync()
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "保存本机检查报告（仅预览中的白名单信息）",
+            Filter = "文本报告|*.txt",
+            DefaultExt = ".txt",
+            AddExtension = true,
+            FileName = "AI本机检查报告.txt",
+            OverwritePrompt = true
+        };
+        return Task.FromResult(dialog.ShowDialog() == true ? dialog.FileName : null);
+    }
+
     public Task<IReadOnlyList<string>> PickFilesAsync()
     {
         var dialog = new OpenFileDialog

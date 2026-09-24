@@ -273,6 +273,7 @@ public sealed class AssistantViewModelTests
     {
         var f = new Fixture();
         f.Models.Installed = true;
+        f.Engine.Answer = AssistantAnswerGuardTests.Valid.Replace("compression_tradeoff", "model_runtime");
         await f.Store.RecordAsync(KnowledgeKind.Feedback, "压缩照片后文字变糊", default);
         await using var vm = f.Create();
         vm.IsEnabled = true;
@@ -282,6 +283,26 @@ public sealed class AssistantViewModelTests
         Assert.Empty(PromptKnowledge(f.Engine.Prompt));
         Assert.Contains("无相关个人知识", vm.Messages.Last().GetType().GetProperty("EvidenceDetails")?.GetValue(vm.Messages.Last()) as string);
         Assert.Contains("未命中知识不能编造", f.Engine.Prompt);
+    }
+
+    [Fact]
+    public async Task Png_single_sentence_answer_has_no_newline_and_preserves_evidence()
+    {
+        var f = new Fixture();
+        f.Models.Installed = true;
+        f.Engine.Answer = AssistantAnswerGuardTests.Valid.Replace("compression_tradeoff", "transparency_format");
+        await using var vm = f.Create();
+        vm.IsEnabled = true;
+        vm.Question = "PNG 保留透明背景，只用一句话";
+        await vm.AskAsync();
+        var answer = vm.Messages.Last();
+        Assert.Equal("离线助手", answer.Role);
+        Assert.DoesNotContain("\n", answer.Text);
+        Assert.DoesNotContain("\r", answer.Text);
+        Assert.True(answer.HasEvidence);
+        Assert.Contains("PNG", answer.Text);
+        Assert.Contains("建议需人工确认", answer.Text);
+        Assert.Equal(1, f.Engine.Calls);
     }
 
     [Fact]
@@ -1162,7 +1183,7 @@ public sealed class AssistantViewModelTests
             KnowledgeKind.Preference, new string('\0', 2000), DateTimeOffset.Now, DateTimeOffset.Now, 1));
         var prompt = AssistantPromptBuilder.Build(new string('\0', 2000), new string('\0', 4000), knowledge);
         Assert.True(prompt.Length <= 8000, $"Prompt length: {prompt.Length}");
-        Assert.Contains("3.1.0", prompt);
+        Assert.Contains("3.2.0", prompt);
         Assert.Contains("AI 与背景", prompt);
         Assert.Contains("1–1024 K", prompt);
         Assert.Contains("不保留超标文件", prompt);
@@ -1382,7 +1403,7 @@ public sealed class AssistantViewModelTests
         Assert.Contains("校验说明", vm.ModelStatus);
     }
 
-    private sealed class Fixture
+    internal sealed class Fixture
     {
         public Store Store { get; } = new();
         public Engine Engine { get; } = new();
@@ -1392,10 +1413,10 @@ public sealed class AssistantViewModelTests
         public Dialogs Dialogs { get; } = new();
         public Picker Picker { get; } = new();
         public Downloader Downloader { get; } = new();
-        public AssistantViewModel Create() => new(Store, Engine, Models, Coordinator, Preferences, Dialogs, Picker, Downloader);
+        public AssistantViewModel Create(IKnowledgeStore? store = null) => new(store ?? Store, Engine, Models, Coordinator, Preferences, Dialogs, Picker, Downloader);
     }
 
-    private sealed class Store : IKnowledgeStore
+    internal sealed class Store : IKnowledgeStore
     {
         public List<KnowledgeEntry> Entries { get; } = [];
         public List<string?> Queries { get; } = [];
@@ -1432,7 +1453,7 @@ public sealed class AssistantViewModelTests
         { Check(); Compactions++; return Task.CompletedTask; }
     }
 
-    private sealed class Engine : IOfflineAssistantEngine
+    internal sealed class Engine : IOfflineAssistantEngine
     {
         public int Calls { get; private set; }
         public string Prompt { get; private set; } = "";
@@ -1450,22 +1471,28 @@ public sealed class AssistantViewModelTests
         }
     }
 
-    private sealed class Models : IAssistantModelManager
+    internal sealed class Models : IAssistantModelManager
     {
         public bool Installed { get; set; }
         public string Description { get; set; } = "本地 GGUF";
         public int Imports { get; private set; }
         public int Removes { get; private set; }
         public string? Source { get; private set; }
+        public Func<string, CancellationToken, Task>? ImportOverride { get; set; }
         public Task<AssistantModelStatus> GetStatusAsync(CancellationToken ct) =>
             Task.FromResult(new AssistantModelStatus(Installed, Description, 100, null));
-        public Task ImportAsync(string sourcePath, IProgress<string>? progress, CancellationToken ct)
-        { Imports++; Source = sourcePath; Installed = true; return Task.CompletedTask; }
+        public async Task ImportAsync(string sourcePath, IProgress<string>? progress, CancellationToken ct)
+        {
+            Imports++;
+            Source = sourcePath;
+            if (ImportOverride is not null) await ImportOverride(sourcePath, ct);
+            Installed = true;
+        }
         public Task RemoveAsync(CancellationToken ct)
         { Removes++; Installed = false; return Task.CompletedTask; }
     }
 
-    private sealed class Coordinator : IAssistantResourceCoordinator
+    internal sealed class Coordinator : IAssistantResourceCoordinator
     {
         public bool IsImageWorkActive { get; set; }
         public int CancelCalls { get; private set; }
@@ -1494,7 +1521,7 @@ public sealed class AssistantViewModelTests
         public Task<IDisposable> AcquireImagePriorityAsync(CancellationToken ct) => throw new NotSupportedException();
     }
 
-    private sealed class Preferences : IAssistantPreferencesStore
+    internal sealed class Preferences : IAssistantPreferencesStore
     {
         public List<AssistantPreferences> Saved { get; } = [];
         public bool Fail { get; set; }
@@ -1516,7 +1543,7 @@ public sealed class AssistantViewModelTests
         }
     }
 
-    private sealed class Dialogs : IUserDialogService
+    internal sealed class Dialogs : IUserDialogService
     {
         public List<(string Message, string Title)> Information { get; } = [];
         public bool Accept { get; set; } = true;
@@ -1528,13 +1555,13 @@ public sealed class AssistantViewModelTests
         public void ShowMessage(string message, string title = "苏影枢") => Information.Add((message, title));
     }
 
-    private sealed class Picker : IAssistantFilePicker
+    internal sealed class Picker : IAssistantFilePicker
     {
         public string? Path { get; set; }
         public Task<string?> PickModelPathAsync() => Task.FromResult(Path);
     }
 
-    private sealed class Downloader : IResumableAssistantModelDownloader
+    internal sealed class Downloader : IResumableAssistantModelDownloader
     {
         public int Calls { get; private set; }
         public bool Fail { get; set; }

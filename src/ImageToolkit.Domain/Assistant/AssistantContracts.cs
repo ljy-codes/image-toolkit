@@ -19,6 +19,13 @@ public interface IKnowledgeStore
     Task<KnowledgeUsage> GetUsageAsync(CancellationToken cancellationToken);
     Task ClearAsync(KnowledgeDeleteFilter filter, CancellationToken cancellationToken);
     Task CompactAsync(CancellationToken cancellationToken);
+    /// <summary>
+    /// Atomically replaces every explicit preference only if the complete snapshot still matches.
+    /// Other knowledge kinds are preserved. Unsupported stores must never emulate delete+record.
+    /// </summary>
+    Task ReplacePreferencesAsync(IReadOnlyList<KnowledgeEntry> expectedPreferences,
+        IReadOnlyList<string> preferences, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("此知识库不支持原子替换明确偏好。");
 }
 
 public sealed record AssistantModelStatus(bool Installed, string Description, long SizeBytes, string? Sha256);

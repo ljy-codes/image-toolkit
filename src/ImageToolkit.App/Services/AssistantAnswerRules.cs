@@ -21,19 +21,31 @@ public sealed record AssistantAnswerRules(bool ClarityFirst, string Size, string
     public static AssistantAnswerRules Resolve(string question, IEnumerable<KnowledgeEntry> knowledge)
     {
         var result = Empty;
+        var ambiguous = false;
+        var sizeConflict = false;
+        var outputConflict = false;
         foreach (var entry in knowledge.Take(5000).Where(e => e.Kind == KnowledgeKind.Preference))
         {
-            var next = Parse(AssistantPromptBuilder.Limit(entry.Text, 4096), preference: true);
+            var next = Parse(AssistantPromptBuilder.Limit(entry.Text, 4096), preference: true,
+                out var conflictingSize, out var conflictingOutput);
+            ambiguous |= next.NeedsClarification;
+            sizeConflict |= conflictingSize || (result.Size != "none" && next.Size != "none" && result.Size != next.Size);
+            outputConflict |= conflictingOutput || (result.Output != "none" && next.Output != "none" && result.Output != next.Output);
             result = Merge(result, next);
         }
+        result = result with { NeedsClarification = ambiguous || sizeConflict || outputConflict };
         // A clear temporary request can override a dimension for this call only, never the store.
-        var current = Parse(AssistantPromptBuilder.Limit(question, 2000), preference: false);
+        var current = Parse(AssistantPromptBuilder.Limit(question, 2000), preference: false,
+            out var currentSizeConflict, out var currentOutputConflict);
+        current = current with { NeedsClarification = current.NeedsClarification || currentSizeConflict || currentOutputConflict };
         var temporary = question.Contains("本次", StringComparison.Ordinal) || question.Contains("这次", StringComparison.Ordinal);
         if (!temporary) return Merge(result, current);
         return new(result.ClarityFirst || current.ClarityFirst,
             current.Size == "none" ? result.Size : current.Size,
             current.Output == "none" ? result.Output : current.Output,
-            result.NeedsClarification || current.NeedsClarification, current.NeedsConfirmation);
+            ambiguous || current.NeedsClarification ||
+            (sizeConflict && current.Size == "none") || (outputConflict && current.Output == "none"),
+            current.NeedsConfirmation);
     }
 
     private static AssistantAnswerRules Merge(AssistantAnswerRules a, AssistantAnswerRules b) =>
@@ -43,7 +55,7 @@ public sealed record AssistantAnswerRules(bool ClarityFirst, string Size, string
             (a.Size != "none" && b.Size != "none" && a.Size != b.Size) ||
             (a.Output != "none" && b.Output != "none" && a.Output != b.Output), false);
 
-    private static AssistantAnswerRules Parse(string text, bool preference)
+    private static AssistantAnswerRules Parse(string text, bool preference, out bool sizeConflict, out bool outputConflict)
     {
         bool Has(params string[] values) => values.Any(text.Contains);
         var clarity = Has("清晰度优先", "优先清晰", "优先文字清晰", "优先保留") && Has("清晰", "细节");
@@ -57,14 +69,17 @@ public sealed record AssistantAnswerRules(bool ClarityFirst, string Size, string
         var relax = new[] { "允许放宽", "宁可放宽", "可以放宽", "可放宽", "愿意放宽" }.Any(positive.Contains);
         var overwrite = new[] { "允许覆盖", "可以覆盖", "可覆盖" }.Any(positive.Contains);
         var relevant = Has("覆盖", "体积", "清晰", "上限", "原文件", "替换");
-        var ambiguous = relevant && Has("如果", "除非", "仅当", "不允许不", "不要不", "不能不", "不是", "不想", "不希望", "“", "”", "\"");
+        var ambiguous = (preference || relevant) && Has("如果", "除非", "仅当", "不允许不", "不要不", "不能不", "不是", "不想", "不希望", "“", "”", "\"");
         // Unrecognized preference wording about a restriction is not promoted to a hard rule.
         ambiguous |= preference && Has("覆盖") && !newFile && !overwrite;
         ambiguous |= preference && Has("放宽") && !keep && !relax;
         // A recognized restriction in one dimension must not hide an unknown negative in another.
-        ambiguous |= relevant && new[] { "不", "禁止", "不得", "不能" }.Any(positive.Contains);
+        // Stored restrictions may use custom vocabulary (e.g. 改动源图). A temporary
+        // override of one known dimension must not silently discard these conditions.
+        ambiguous |= (preference || relevant) && new[] { "不", "禁止", "不得", "不能" }.Any(positive.Contains);
         ambiguous |= preference && relevant && Has("是否", "？", "?");
-        ambiguous |= (keep && relax) || (newFile && overwrite);
+        sizeConflict = keep && relax;
+        outputConflict = newFile && overwrite;
         // Questions about whether a change is possible are not permission.
         if (!preference && (Has("是否", "能否", "可以吗") ||
             Regex.IsMatch(text, @"(?:放宽|覆盖)[^。；;]{0,12}[吗么][？?]?")))

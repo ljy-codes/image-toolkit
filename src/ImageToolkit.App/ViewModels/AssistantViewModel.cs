@@ -40,6 +40,7 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
     private readonly SemaphoreSlim _dataGate = new(1, 1);
     private readonly HashSet<Task> _tasks = [];
     private CancellationTokenSource? _operationCancellation;
+    private bool _isAsking;
     private Task _activeOperation = Task.CompletedTask;
     private Task _saveTail = Task.CompletedTask;
     private Task? _shutdownTask;
@@ -185,7 +186,7 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
     }
     private bool CanOperate() => !_stopped && !_deleting && !IsBusy && !_downloadControlBusy;
     private bool CanDownload() => CanOperate() && _downloader is not null && !_downloadCleanupFailed;
-    private bool CanUseKnowledge() => !_stopped && !_deleting;
+    private bool CanUseKnowledge() => !_stopped && !_deleting && !_preferenceEditorBusy;
     private void NotifyCommands()
     {
         AskCommand.NotifyCanExecuteChanged();
@@ -199,6 +200,7 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
         ShowHelpCommand.NotifyCanExecuteChanged();
         OpenModelSettingsCommand.NotifyCanExecuteChanged();
         NotifyDownloadCommands();
+        NotifyPreferenceCommands();
     }
 
     [RelayCommand] private void Toggle() => IsOpen = !IsOpen;
@@ -270,7 +272,7 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
         }
         EnsureCurrent(epoch, ct);
         if (rulesRevision != _answerRulesRevision) throw new OperationCanceledException(ct);
-        var suffix = "\n建议需人工确认；助手不会自动修改参数。";
+        var suffix = AssistantAnswerPresentation.IsSingleSentence(question) ? "；建议需人工确认，助手不会自动修改参数。" : "\n建议需人工确认；助手不会自动修改参数。";
         answer = AssistantPromptBuilder.Limit(answer, MaxAnswerLength - suffix.Length) + suffix;
         AddMessage(prepared is null ? "本地说明" : "离线助手", answer, prepared?.EvidenceDetails);
         Status = completionStatus;
@@ -289,7 +291,7 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
             }
             finally { _dataGate.Release(); }
         }
-    }, "问答失败 · 可稍后重试，本次未修改任何参数");
+    }, "问答失败 · 可稍后重试，本次未修改任何参数", isQuestion: true);
 
     private async Task<(IReadOnlyList<KnowledgeEntry> Entries, bool Unavailable, AssistantAnswerRules Rules)> ReadPromptKnowledgeAsync(string question, CancellationToken ct)
     {
@@ -331,7 +333,11 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
             {
                 EnsureCurrent(epoch, _lifetime.Token);
                 await _store.RecordAsync(kind, text, _lifetime.Token);
-                if (kind == KnowledgeKind.Preference) InvalidateAnswerRules();
+                if (kind == KnowledgeKind.Preference)
+                {
+                    InvalidateAnswerRules();
+                    ResetPreferenceEditor();
+                }
                 if (kind == KnowledgeKind.Feedback && FeedbackText.Trim() == text) FeedbackText = "";
                 if (kind == KnowledgeKind.Preference && PreferenceText.Trim() == text) PreferenceText = "";
                 Status = "已主动保存到本机个人知识库";
@@ -393,7 +399,9 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
         {
             var entries = await _store.ReadAsync(AssistantPromptBuilder.Limit(KnowledgeQuery, MaxInputLength), 100, ct);
             var usage = await _store.GetUsageAsync(ct);
+            var preferences = IsPreferenceEditing ? null : await _store.ReadAsync(null, 5000, ct);
             EnsureCurrent(epoch, ct);
+            if (preferences is not null && !IsPreferenceEditing) LoadPreferenceSnapshot(preferences);
             KnowledgeRecords.Clear();
             foreach (var entry in entries.Take(100))
                 KnowledgeRecords.Add(new(KindLabel(entry.Kind),
@@ -420,6 +428,7 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
             "只影响个人知识，不影响旧配置、预设或模型。是否继续？", "清理个人知识"))
             return Task.CompletedTask;
         _deleting = true;
+        ResetPreferenceEditor();
         InvalidateAnswerRules();
         NotifyCommands();
         return Track(SafeAsync(async () =>
@@ -529,19 +538,24 @@ public sealed partial class AssistantViewModel : ObservableObject, IAsyncDisposa
             return completion.Task;
     }
 
-    private Task StartOperationAsync(Func<CancellationToken, int, Task> action, string failure)
+    private Task StartOperationAsync(Func<CancellationToken, int, Task> action, string failure, bool isQuestion = false)
     {
         if (!CanOperate()) return Task.CompletedTask;
         _activeOperation = Track(SafeAsync(async () =>
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             _operationCancellation = cts;
+            _isAsking = isQuestion;
             IsBusy = true;
             var epoch = _epoch;
             try { await action(cts.Token, epoch); }
             finally
             {
-                if (ReferenceEquals(_operationCancellation, cts)) _operationCancellation = null;
+                if (ReferenceEquals(_operationCancellation, cts))
+                {
+                    _operationCancellation = null;
+                    _isAsking = false;
+                }
                 IsBusy = false;
             }
         }, failure));

@@ -13,6 +13,10 @@ public sealed class DeferredKnowledgeStore(Func<IKnowledgeStore> factory) : IKno
     public async Task RecordAsync(KnowledgeKind kind, string text, CancellationToken cancellationToken) =>
         await _store.Value.RecordAsync(kind, text, cancellationToken).ConfigureAwait(false);
 
+    public async Task ReplacePreferencesAsync(IReadOnlyList<KnowledgeEntry> expectedPreferences,
+        IReadOnlyList<string> preferences, CancellationToken cancellationToken) =>
+        await _store.Value.ReplacePreferencesAsync(expectedPreferences, preferences, cancellationToken).ConfigureAwait(false);
+
     public async Task<IReadOnlyList<KnowledgeEntry>> ReadAsync(string? query, int limit, CancellationToken cancellationToken) =>
         await _store.Value.ReadAsync(query, limit, cancellationToken).ConfigureAwait(false);
 

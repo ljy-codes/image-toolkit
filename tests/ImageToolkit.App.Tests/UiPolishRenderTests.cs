@@ -11,6 +11,74 @@ namespace ImageToolkit.App.Tests;
 
 public sealed class UiPolishRenderTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Diagnostic_report_is_read_only_scrollable_and_save_is_bound(bool dark) =>
+        DarkDialogTests.OnSta(() =>
+        {
+            var window = LoadWorkbench(dark, 18);
+            try
+            {
+                var command = new CommunityToolkit.Mvvm.Input.RelayCommand(() => { });
+                var preview = new ImageToolkit.Domain.Models.AiLocalDiagnosticReport(
+                    new Version(3, 1, 0), new Version(10, 0),
+                    System.Runtime.InteropServices.Architecture.X64,
+                    System.Runtime.InteropServices.Architecture.X64, true,
+                    ImageToolkit.Domain.Models.AiNativeBinaryCheck.CandidatePresent,
+                    ImageToolkit.Domain.Models.AiModelInstallationCheck.InstalledMarkerValid,
+                    new Version(10, 0, 19042)).ToPreviewText();
+                window.DataContext = new
+                {
+                    AiBackgroundRemoval = new
+                    {
+                        DiagnosticPreview = preview,
+                        CheckDiagnosticsCommand = command, ExportDiagnosticsCommand = command,
+                        CancelInstallCommand = command
+                    },
+                    Settings = new ImageToolkit.App.ViewModels.ProcessingSettingsViewModel(),
+                    Assistant = new { IsOpen = false }
+                };
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.DataBind);
+                var content = (FrameworkElement)window.Content;
+                content.Measure(new Size(1024, 680));
+                content.Arrange(new Rect(0, 0, 1024, 680));
+                content.UpdateLayout();
+                var tab = Assert.Single(Descendants(content).OfType<TabItem>(),
+                    t => Equals(t.Header, "AI 与背景"));
+                tab.IsSelected = true;
+                content.UpdateLayout();
+                var group = Assert.Single(Descendants(content).OfType<Expander>(),
+                    g => Equals(g.Header, "本机故障检查（按需展开）"));
+                Assert.False(group.IsExpanded);
+                group.IsExpanded = true;
+                content.UpdateLayout();
+                var box = Assert.Single(Descendants(group).OfType<TextBox>());
+                Assert.True(box.IsReadOnly);
+                Assert.Equal(preview, box.Text);
+                Assert.InRange(box.ActualHeight, 64, 260);
+                Assert.Equal(ScrollBarVisibility.Auto, box.VerticalScrollBarVisibility);
+                var save = Assert.Single(Descendants(group).OfType<Button>(),
+                    b => Equals(b.Content, "保存预览报告…"));
+                Assert.Same(command, save.Command);
+                Assert.True(save.ActualWidth > 100);
+                // Render the real production group in full, even when the workbench page scrolls.
+                var groupWidth = group.ActualWidth;
+                Assert.IsType<StackPanel>(group.Parent).Children.Remove(group);
+                var capture = new Border
+                {
+                    Child = group, Width = groupWidth, Background = window.Background,
+                    Resources = window.Resources, DataContext = window.DataContext
+                };
+                capture.Measure(new Size(groupWidth, double.PositiveInfinity));
+                capture.Arrange(new Rect(capture.DesiredSize));
+                capture.UpdateLayout();
+                DarkDialogTests.SaveImage(capture, $"diagnostic-report-{(dark ? "dark" : "light")}", 1.5);
+                Assert.False(window.IsVisible);
+            }
+            finally { window.Close(); }
+        });
+
     [Fact]
     public void Refinement_0909_core_renders_static_layers_and_keeps_click_and_keyboard_contract() =>
         DarkDialogTests.OnSta(() =>

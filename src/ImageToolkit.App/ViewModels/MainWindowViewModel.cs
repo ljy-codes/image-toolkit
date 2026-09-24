@@ -667,6 +667,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         var isAssistantBusy = Assistant?.IsBusy == true;
         if (!IsRunning && !isInstallingModel && !isAssistantBusy)
         {
+            await AiBackgroundRemoval.ShutdownDiagnosticsAsync();
             if (Assistant is not null) await Assistant.ShutdownAsync();
             return true;
         }
@@ -687,11 +688,11 @@ public sealed partial class MainWindowViewModel : ObservableObject
             return false;
         }
 
+        // Close the diagnostic gate synchronously before awaiting batch/assistant cleanup.
+        // The earlier IsBusy snapshot is only suitable for the confirmation message.
+        var aiShutdown = AiBackgroundRemoval.ShutdownDiagnosticsAsync();
         _batchCancellation?.Cancel();
-        if (isInstallingModel)
-        {
-            await AiBackgroundRemoval.CancelActiveInstallAsync();
-        }
+        await aiShutdown;
 
         var activeBatch = _activeBatchTask;
         if (activeBatch is not null)

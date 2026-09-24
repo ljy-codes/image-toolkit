@@ -52,7 +52,7 @@ public sealed class UiPolishTests
             Assert.Contains(style.Descendants(p + "Trigger"), e => (string?)e.Attribute("Property") == state);
         var stamp = Assert.Single(doc.Descendants(p + "TextBlock"),
             e => (string?)e.Attribute(x + "Name") == "BuildStamp");
-        Assert.Equal("3.1.0", (string?)stamp.Attribute("Text"));
+        Assert.Equal("3.2.0", (string?)stamp.Attribute("Text"));
         Assert.Equal("12", (string?)stamp.Attribute("FontSize"));
         Assert.Equal("{DynamicResource TextSecondaryBrush}", (string?)stamp.Attribute("Foreground"));
     }

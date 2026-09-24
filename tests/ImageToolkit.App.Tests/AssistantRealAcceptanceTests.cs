@@ -248,15 +248,24 @@ public sealed class AssistantRealAcceptanceTests
                 Assert.Contains(expectedPreference, result.EvidenceDetails);
                 Assert.Contains("不覆盖原图", answer.Text);
                 Assert.Contains("可放宽", answer.Text);
+                Assert.Contains("PNG", answer.Text); // The saved preference and question explicitly ask about background.
                 Assert.DoesNotContain("保持体积上限进行预览", answer.Text);
                 Assert.DoesNotContain("1024 K", answer.Text);
                 Assert.DoesNotContain("确保", answer.Text);
             }
             // Exclude the VM's fixed Chinese disclaimer: it must not make an English/empty model
             // response pass the Chinese-answer assertion.
-            const string suffix = "\n建议需人工确认；助手不会自动修改参数。";
+            var singleSentence = AssistantAnswerPresentation.IsSingleSentence(question);
+            var suffix = singleSentence
+                ? "；建议需人工确认，助手不会自动修改参数。"
+                : "\n建议需人工确认；助手不会自动修改参数。";
             Assert.EndsWith(suffix, answer.Text);
             var generated = answer.Text[..^suffix.Length];
+            Assert.InRange(answer.Text.Length, 1, 400);
+            if (singleSentence) Assert.DoesNotContain("\n", answer.Text);
+            if (scenario == "compression_500K") Assert.DoesNotContain("PNG", generated);
+            if (scenario is "transparent_background" or "after_preemption")
+                Assert.DoesNotContain("放宽", generated);
             Assert.False(string.IsNullOrWhiteSpace(generated));
             Assert.True(generated.Count(character => character is >= '\u3400' and <= '\u9fff') >= 4,
                 "The generated answer itself must contain Chinese, not only the VM disclaimer.");

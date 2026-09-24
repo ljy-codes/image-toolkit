@@ -50,7 +50,7 @@ public sealed partial class AssistantViewModel
         if (rules.NeedsClarification)
             return ("本地规则说明（不是AI回答）\n偏好存在冲突或条件不明确，请先澄清：" +
                 "是否允许放宽体积上限、是否禁止覆盖原图？\n" +
-                "可在知识库中清理冲突的旧偏好，再保存明确要求；本次未调用模型、未修改参数。",
+                "可在知识库的偏好卡片中编辑并确认替换旧偏好；本次未调用模型、未修改参数。",
                 null, "等待澄清偏好 · 未调用模型");
         if (rules.NeedsConfirmation && (rules.IsTemporary || rules != _confirmedAnswerRules))
         {
@@ -90,9 +90,12 @@ public sealed partial class AssistantViewModel
                 // Exceptions/timeouts/cancellation escape; only a completed invalid draft is retried.
                 var generated = await _engine.GenerateAsync(prompt, lease);
                 Check(lease);
-                var result = AssistantAnswerGuard.Check(generated, rules, snapshot.ReferenceIds);
+                var result = AssistantAnswerGuard.Check(generated, rules, snapshot.ReferenceIds, question);
                 if (result.Accepted)
-                    return (result.Text, snapshot, unavailable
+                    return (result.Text, snapshot with
+                    {
+                        EvidenceDetails = snapshot.EvidenceDetails + "\n\n" + result.Details
+                    }, unavailable
                         ? "模型回答完成 · 知识库读取失败，本次未使用个人知识"
                         : $"模型回答完成 · 建议通过规则校验 · 已提供知识库参考 {snapshot.PersonalKnowledgeCount} 条");
                 prompt = AssistantPromptBuilder.Repair(snapshot, result.Error);

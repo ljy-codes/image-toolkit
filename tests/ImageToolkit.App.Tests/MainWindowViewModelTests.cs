@@ -199,6 +199,106 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public async Task Confirmed_close_blocks_late_diagnostics_and_export_while_batch_cancellation_waits()
+    {
+        var latePath = Path.Combine(Path.GetTempPath(), $"late-ai-report-{Guid.NewGuid():N}.txt");
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var processor = new CancellableProcessor { AllowCancellationCompletion = release };
+        var picker = new Picker { WaitForDiagnosticSelection = true };
+        var checks = new RecordingDiagnostics();
+        var viewModel = CreateViewModel(processor, picker: picker, diagnostics: checks);
+        await viewModel.AiBackgroundRemoval.CheckDiagnosticsCommand.ExecuteAsync(null);
+        viewModel.FileQueue.Items.Add(CreateItem("running.jpg"));
+        var run = viewModel.StartCommand.ExecuteAsync(null);
+        await processor.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var closing = viewModel.PrepareCloseAsync();
+        Task? lateExport = null;
+        try
+        {
+            await processor.CancellationStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(closing.IsCompleted);
+            // Direct command invocation must also be rejected, not merely disabled in XAML.
+            await viewModel.AiBackgroundRemoval.CheckDiagnosticsCommand.ExecuteAsync(null);
+            lateExport = viewModel.AiBackgroundRemoval.ExportDiagnosticsCommand.ExecuteAsync(null);
+            release.TrySetResult();
+            Assert.True(await closing.WaitAsync(TimeSpan.FromSeconds(5)));
+            picker.DiagnosticSelection.TrySetResult(latePath);
+            await lateExport;
+            Assert.False(File.Exists(latePath));
+            Assert.Equal(1, checks.Calls);
+            Assert.Equal(0, picker.DiagnosticCalls);
+            Assert.False(viewModel.AiBackgroundRemoval.CheckDiagnosticsCommand.CanExecute(null));
+            Assert.False(viewModel.AiBackgroundRemoval.ExportDiagnosticsCommand.CanExecute(null));
+        }
+        finally
+        {
+            release.TrySetResult();
+            picker.DiagnosticSelection.TrySetResult(null);
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
+            await closing.WaitAsync(TimeSpan.FromSeconds(5));
+            if (lateExport is not null) await lateExport.WaitAsync(TimeSpan.FromSeconds(5));
+            File.Delete(latePath);
+        }
+    }
+
+    [Fact]
+    public async Task Rejected_close_leaves_diagnostics_and_export_available()
+    {
+        var processor = new CancellableProcessor();
+        var picker = new Picker();
+        var checks = new RecordingDiagnostics();
+        var viewModel = CreateViewModel(processor, picker: picker,
+            dialogs: new Dialogs { ConfirmResult = false }, diagnostics: checks);
+        await viewModel.AiBackgroundRemoval.CheckDiagnosticsCommand.ExecuteAsync(null);
+        viewModel.FileQueue.Items.Add(CreateItem("running.jpg"));
+        var run = viewModel.StartCommand.ExecuteAsync(null);
+        await processor.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            Assert.False(await viewModel.PrepareCloseAsync());
+            Assert.True(viewModel.AiBackgroundRemoval.CheckDiagnosticsCommand.CanExecute(null));
+            Assert.True(viewModel.AiBackgroundRemoval.ExportDiagnosticsCommand.CanExecute(null));
+            await viewModel.AiBackgroundRemoval.CheckDiagnosticsCommand.ExecuteAsync(null);
+            await viewModel.AiBackgroundRemoval.ExportDiagnosticsCommand.ExecuteAsync(null);
+            Assert.Equal(2, checks.Calls);
+            Assert.Equal(1, picker.DiagnosticCalls);
+        }
+        finally
+        {
+            viewModel.CancelCommand.Execute(null);
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Fact]
+    public async Task Confirmed_close_cancels_registered_export_and_rejects_new_work_after_cleanup()
+    {
+        var picker = new Picker { WaitForDiagnosticSelection = true };
+        var checks = new RecordingDiagnostics();
+        var viewModel = CreateViewModel(picker: picker, diagnostics: checks);
+        await viewModel.AiBackgroundRemoval.CheckDiagnosticsCommand.ExecuteAsync(null);
+        var exporting = viewModel.AiBackgroundRemoval.ExportDiagnosticsCommand.ExecuteAsync(null);
+        await picker.DiagnosticStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            Assert.True(await viewModel.PrepareCloseAsync().WaitAsync(TimeSpan.FromSeconds(5)));
+            await exporting;
+            Assert.False(viewModel.AiBackgroundRemoval.IsBusy);
+            await viewModel.AiBackgroundRemoval.CheckDiagnosticsCommand.ExecuteAsync(null);
+            var lateExport = viewModel.AiBackgroundRemoval.ExportDiagnosticsCommand.ExecuteAsync(null);
+            picker.DiagnosticSelection.TrySetResult(null);
+            await lateExport;
+            Assert.Equal(1, checks.Calls);
+            Assert.Equal(1, picker.DiagnosticCalls);
+        }
+        finally
+        {
+            picker.DiagnosticSelection.TrySetResult(null);
+            await exporting.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Fact]
     public async Task Active_model_operation_disables_batch_start_and_counts_as_active_work()
     {
         var modelManager = new CancellableAiModelManager();
@@ -563,7 +663,8 @@ public sealed class MainWindowViewModelTests
         PresetStore? presetStore = null,
         IImageFileDiscovery? discovery = null,
         IAiModelManager? aiModelManager = null,
-        IAssistantResourceCoordinator? assistantResources = null)
+        IAssistantResourceCoordinator? assistantResources = null,
+        IAiLocalDiagnostics? diagnostics = null)
     {
         var previewUseCase = new BuildPreviewUseCase(new PreviewRenderer());
         var settings = new ProcessingSettingsViewModel();
@@ -589,7 +690,8 @@ public sealed class MainWindowViewModelTests
             new AiBackgroundRemovalViewModel(
                 aiModelManager ?? new AiModelManager(),
                 dialogs,
-                picker ?? new Picker()),
+                picker ?? new Picker(),
+                diagnostics),
             new AppearanceSettingsViewModel(new ThemeServiceStub()),
             new PreviewViewModel(previewUseCase),
             new FileQueueViewModel(),
@@ -827,6 +929,9 @@ public sealed class MainWindowViewModelTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public bool CancellationObserved { get; private set; }
+        public TaskCompletionSource CancellationStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource? AllowCancellationCompletion { get; init; }
 
         public async Task<ImageProcessingResult> ProcessAsync(
             string sourcePath,
@@ -842,6 +947,9 @@ public sealed class MainWindowViewModelTests
             catch (OperationCanceledException)
             {
                 CancellationObserved = true;
+                CancellationStarted.TrySetResult();
+                if (AllowCancellationCompletion is not null)
+                    await AllowCancellationCompletion.Task;
                 throw;
             }
 
@@ -862,6 +970,19 @@ public sealed class MainWindowViewModelTests
 
     private sealed class Picker : IDesktopFilePicker
     {
+        public bool WaitForDiagnosticSelection { get; init; }
+        public int DiagnosticCalls { get; private set; }
+        public TaskCompletionSource DiagnosticStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<string?> DiagnosticSelection { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<string?> PickAiDiagnosticExportPathAsync()
+        {
+            DiagnosticCalls++;
+            DiagnosticStarted.TrySetResult();
+            return WaitForDiagnosticSelection ? DiagnosticSelection.Task : Task.FromResult<string?>(null);
+        }
+
         public string? ConfigurationImportPath { get; init; }
 
         public string? ConfigurationExportPath { get; init; }
@@ -895,6 +1016,18 @@ public sealed class MainWindowViewModelTests
         }
 
         public bool Confirm(string message, string title = "苏影枢") => ConfirmResult;
+    }
+
+    private sealed class RecordingDiagnostics : IAiLocalDiagnostics
+    {
+        public int Calls { get; private set; }
+        public Task<AiLocalDiagnosticReport> CheckAsync(CancellationToken token)
+        {
+            Calls++;
+            return Task.FromResult(new AiLocalDiagnosticReport(new Version(3, 1), new Version(10, 0),
+                System.Runtime.InteropServices.Architecture.X64, System.Runtime.InteropServices.Architecture.X64,
+                true, AiNativeBinaryCheck.CandidatePresent, AiModelInstallationCheck.InstalledMarkerValid));
+        }
     }
 
     private sealed class ThemeServiceStub : IThemeService

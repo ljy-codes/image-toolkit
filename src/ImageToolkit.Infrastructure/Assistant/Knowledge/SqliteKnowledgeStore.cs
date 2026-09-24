@@ -52,6 +52,73 @@ public sealed class SqliteKnowledgeStore : IKnowledgeStore
             return true;
         }, cancellationToken);
 
+    public Task ReplacePreferencesAsync(IReadOnlyList<KnowledgeEntry> expectedPreferences,
+        IReadOnlyList<string> preferences, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(expectedPreferences);
+        ArgumentNullException.ThrowIfNull(preferences);
+        if (expectedPreferences.Count > MaximumTexts || preferences.Count > MaximumTexts ||
+            expectedPreferences.Any(e => e is null || e.Kind != KnowledgeKind.Preference) ||
+            expectedPreferences.Select(e => e.Id).Distinct(StringComparer.Ordinal).Count() != expectedPreferences.Count)
+            throw new ArgumentException("明确偏好快照或新记录数量无效。");
+        // Snapshot caller-owned collections before leaving its thread.
+        var expected = expectedPreferences.OrderBy(e => e.Id, StringComparer.Ordinal).ToArray();
+        var replacement = preferences.ToArray();
+        return Serialized(() =>
+        {
+            // Validate every value before deleting anything. Do not silently truncate old or new text.
+            var normalized = replacement.Select(Normalize).Distinct(StringComparer.Ordinal).ToArray();
+            using var connection = Open(create: true, cancellationToken)!;
+            // Unlike an ordinary append, replacing preferences must never expire/prune another kind.
+            directory.RequireWriteSpace();
+            SetPageLimit(connection);
+            cancellationToken.ThrowIfCancellationRequested();
+            using var transaction = connection.BeginTransaction();
+            var current = new List<KnowledgeEntry>();
+            using (var command = connection.CreateCommand())
+            {
+                command.Transaction = transaction;
+                command.CommandText = """
+                    SELECT t.id, t.normalized, min(e.occurred_utc_ticks), max(e.occurred_utc_ticks), count(*)
+                    FROM knowledge_texts t JOIN knowledge_events e ON e.text_id=t.id
+                    WHERE t.kind=2 GROUP BY t.id;
+                    """;
+                using var reader = command.ExecuteReader();
+                while (reader.Read())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var count = reader.GetInt64(4);
+                    current.Add(new(reader.GetInt64(0).ToString(CultureInfo.InvariantCulture), KnowledgeKind.Preference,
+                        $"明确偏好（记录 {count.ToString(CultureInfo.InvariantCulture)} 次）：{reader.GetString(1)}",
+                        new DateTimeOffset(reader.GetInt64(2), TimeSpan.Zero),
+                        new DateTimeOffset(reader.GetInt64(3), TimeSpan.Zero), count));
+                }
+            }
+            if (!current.OrderBy(e => e.Id, StringComparer.Ordinal).SequenceEqual(expected))
+                throw new InvalidOperationException("明确偏好已变化；请重新读取并确认后保存。");
+
+            // Foreign-key cascade removes only preference events. knowledge_summary is a view,
+            // so its derived values change atomically with this same transaction.
+            Execute(connection, transaction, "DELETE FROM knowledge_texts WHERE kind=2;");
+            if (Scalar(connection, transaction, "SELECT count(*) FROM knowledge_texts;") + normalized.Length > MaximumTexts ||
+                Scalar(connection, transaction, "SELECT count(*) FROM knowledge_events;") + normalized.Length > MaximumEvents)
+                throw new KnowledgeStorageException("知识记录数量已达上限；本次替换已回滚，不会清理反馈、习惯或对话。");
+            foreach (var text in normalized)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Execute(connection, transaction, """
+                    INSERT INTO knowledge_texts(kind, normalized) VALUES(2, $text);
+                    INSERT INTO knowledge_events(text_id, occurred_utc_ticks)
+                    SELECT id, $time FROM knowledge_texts WHERE kind=2 AND normalized=$text;
+                    """, ("$text", text), ("$time", clock().UtcTicks));
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            transaction.Commit();
+            // No cancellable work after commit: cancellation/failure before commit rolls back all.
+            return true;
+        }, cancellationToken);
+    }
+
     public Task<IReadOnlyList<KnowledgeEntry>> ReadAsync(string? query, int limit, CancellationToken cancellationToken) =>
         Serialized<IReadOnlyList<KnowledgeEntry>>(() =>
         {

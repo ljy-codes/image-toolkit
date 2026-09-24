@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ImageToolkit.App.Services;
+using ImageToolkit.Domain.Assistant;
 using ImageToolkit.Domain.Interfaces;
 using ImageToolkit.Domain.Models;
 using ImageToolkit.Infrastructure.AI;
@@ -18,11 +19,16 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
     public AiBackgroundRemovalViewModel(
         IAiModelManager modelManager,
         IUserDialogService dialogs,
-        IDesktopFilePicker filePicker)
+        IDesktopFilePicker filePicker,
+        IAiLocalDiagnostics? diagnostics = null,
+        IAssistantResourceCoordinator? resourceCoordinator = null)
     {
         _modelManager = modelManager;
         _dialogs = dialogs;
         _filePicker = filePicker;
+        _diagnostics = diagnostics ?? new LocalAiDiagnostics(
+            modelManager, applicationVersion: typeof(AiBackgroundRemovalViewModel).Assembly.GetName().Version);
+        _resourceCoordinator = resourceCoordinator;
     }
 
     [ObservableProperty]
@@ -51,6 +57,7 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanInstall))]
     private Task ImportLocalModelAsync()
     {
+        if (IsBusy) return Task.CompletedTask;
         var task = ImportLocalModelCoreAsync();
         _activeOperationTask = task;
         return task;
@@ -59,7 +66,7 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanCancelInstall))]
     private void CancelInstall()
     {
-        Notice = "正在取消模型操作。";
+        Notice = "正在取消 AI 操作。";
         _operationCancellation?.Cancel();
     }
 
@@ -74,6 +81,7 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
 
     private Task StartInstallAsync(string modelId)
     {
+        if (IsBusy) return Task.CompletedTask;
         var task = InstallAsync(modelId);
         _activeOperationTask = task;
         return task;
@@ -276,5 +284,7 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
         ImportLocalModelCommand.NotifyCanExecuteChanged();
         RemoveModelCommand.NotifyCanExecuteChanged();
         CancelInstallCommand.NotifyCanExecuteChanged();
+        CheckDiagnosticsCommand.NotifyCanExecuteChanged();
+        ExportDiagnosticsCommand.NotifyCanExecuteChanged();
     }
 }

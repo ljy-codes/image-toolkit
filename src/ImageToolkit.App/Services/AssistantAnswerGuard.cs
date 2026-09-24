@@ -2,7 +2,10 @@ using System.Text.Json;
 
 namespace ImageToolkit.App.Services;
 
-public sealed record AssistantGuardResult(bool Accepted, string Text, string Error);
+public sealed record AssistantGuardResult(bool Accepted, string Text, string Error)
+{
+    public string Details { get; init; } = "";
+}
 
 public static class AssistantAnswerGuard
 {
@@ -23,7 +26,8 @@ public static class AssistantAnswerGuard
         ["preference_tradeoff"] = "清晰度、体积和背景需求可能需要取舍，当前参数只是现状，不等于最适合你的建议。"
     };
 
-    public static AssistantGuardResult Check(string json, AssistantAnswerRules rules, IReadOnlyList<string> references)
+    public static AssistantGuardResult Check(string json, AssistantAnswerRules rules, IReadOnlyList<string> references,
+        string? question = null)
     {
         AssistantGuardResult Reject(string reason) => new(false, "", reason);
         if (rules.NeedsClarification) return Reject("unresolved_rules");
@@ -60,6 +64,9 @@ public static class AssistantAnswerGuard
                 rules.Size == "keep" && compression == "relax" ||
                 rules.ClarityFirst && rules.Size == "relax" && compression == "keep")
                 return Reject("rule_conflict");
+            if (question is not null)
+                return AssistantAnswerPresentation.Render(question, analysis, compression!, output!, format!,
+                    certainty!, rules, used, Reasons[analysis]);
             var lines = new List<string>();
             lines.Add("模型推测（原因尚未证实，说明由程序生成）：\n" + Reasons[analysis]);
             if (rules.NeedsConfirmation) lines.Add("本次已确认的规则：\n" + rules.Summary);

@@ -165,6 +165,10 @@ public partial class App : System.Windows.Application
                 provider.GetRequiredService<HttpClient>(),
                 Path.Combine(dataDirectory, "models")));
         services.AddSingleton<IAssistantResourceCoordinator, AssistantResourceCoordinator>();
+        services.AddSingleton<IAiLocalDiagnostics>(provider =>
+            new LocalAiDiagnostics(
+                provider.GetRequiredService<IAiModelManager>(),
+                applicationVersion: typeof(App).Assembly.GetName().Version));
         services.AddSingleton<IKnowledgeStore>(_ =>
             new DeferredKnowledgeStore(() =>
                 new SqliteKnowledgeStore(Path.Combine(dataDirectory, "assistant", "knowledge"))));

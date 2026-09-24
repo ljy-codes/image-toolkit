@@ -374,11 +374,11 @@
                                                      Background="Transparent" Foreground="#F0F4FA" MinHeight="0"
                                                      HorizontalScrollBarVisibility="Disabled"
                                                      AutomationProperties.Name="消息内容，可复制" />
-                                            <Expander x:Name="AnswerEvidence" Header="查看本次回答参考"
+                                            <Expander x:Name="AnswerEvidence" Header="查看详细说明与参考"
                                                       IsExpanded="False" Margin="0,10,0,0"
                                                       Foreground="#B8D9F5"
                                                       Visibility="{Binding HasEvidence, Converter={StaticResource AssistantVisibility}}"
-                                                      AutomationProperties.Name="展开本次提供给模型的参考依据">
+                                                      AutomationProperties.Name="展开回答详细说明与本次参考依据">
                                                 <TextBox Text="{Binding EvidenceDetails}" IsReadOnly="True"
                                                          MaxHeight="240" Margin="0,6,0,0" Padding="8"
                                                          TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
@@ -409,11 +409,18 @@
                 </TabItem>
                 <TabItem Header="知识库" Tag="{StaticResource AssistantKnowledgeAccent}">
                     <Grid Margin="0,12,0,0">
+                        <Grid.Resources>
+                            <!-- The shared ComboBox template renders SelectionBoxItemTemplate;
+                                 an explicit template also covers the collapsed selected value. -->
+                            <DataTemplate x:Key="PreferenceChoiceTemplate">
+                                <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
+                            </DataTemplate>
+                        </Grid.Resources>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" MinHeight="80" />
-                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" MinHeight="60" />
+                            <RowDefinition Height="2*" MinHeight="100" />
                         </Grid.RowDefinitions>
                         <DockPanel Margin="0,0,0,8">
                             <Button DockPanel.Dock="Right" Style="{StaticResource AssistantHelp}" CommandParameter="knowledge" AutomationProperties.Name="查看知识容量与检索说明" />
@@ -441,7 +448,58 @@
                         <ScrollViewer Grid.Row="3" MaxHeight="310" VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollBarVisibility="Disabled">
                             <StackPanel>
-                                <Expander Header="反馈与偏好">
+                                <Expander Header="明确偏好卡片" IsExpanded="True">
+                                    <StackPanel Margin="0,8,8,0">
+                                        <WrapPanel Margin="0,0,0,4">
+                                            <Button Content="读取 / 编辑偏好" Command="{Binding EditPreferencesCommand}" Margin="0,0,8,8" />
+                                            <Button Content="预览并保存…" Command="{Binding SavePreferenceCardsCommand}" Margin="0,0,8,8" />
+                                            <Button Content="取消，保留旧偏好" Command="{Binding CancelPreferenceEditingCommand}" Margin="0,0,0,8" />
+                                        </WrapPanel>
+                                        <TextBlock Text="{Binding PreferenceLoadNotice}" Style="{StaticResource Hint}" />
+                                        <Expander Header="查看全部旧明确偏好（包括自定义内容）">
+                                            <TextBox Text="{Binding ExistingPreferencesText, Mode=OneWay}" IsReadOnly="True"
+                                                     TextWrapping="Wrap" MaxHeight="160" VerticalScrollBarVisibility="Auto"
+                                                     HorizontalScrollBarVisibility="Disabled" Margin="0,8,0,0"
+                                                     AutomationProperties.Name="完整旧明确偏好，可复制；保存前会再次确认" />
+                                        </Expander>
+                                        <StackPanel IsEnabled="{Binding CanChangePreferenceDraft}">
+                                            <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                                                    BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,8,0,0">
+                                                <StackPanel>
+                                                    <TextBlock Text="清晰度" FontWeight="SemiBold" />
+                                                    <CheckBox Content="清晰度优先（未勾选为未指定）"
+                                                              IsChecked="{Binding PreferenceClarityFirst, Mode=TwoWay}"
+                                                              Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,6,0,0"
+                                                              AutomationProperties.Name="清晰度优先，未勾选为未指定" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                                                    BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,8,0,0">
+                                                <StackPanel>
+                                                    <Label Content="体积上限" Target="{Binding ElementName=PreferenceSizeChoice}"
+                                                           Foreground="{DynamicResource TextPrimaryBrush}" Padding="0,0,0,6" />
+                                                    <ComboBox x:Name="PreferenceSizeChoice" ItemsSource="{Binding PreferenceSizeChoices}"
+                                                              ItemTemplate="{StaticResource PreferenceChoiceTemplate}" SelectedValuePath="Key"
+                                                              SelectedValue="{Binding PreferenceSize, Mode=TwoWay}"
+                                                              AutomationProperties.Name="体积上限偏好：未指定、不放宽或允许放宽" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                                                    BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,8,0,0">
+                                                <StackPanel>
+                                                    <Label Content="输出策略" Target="{Binding ElementName=PreferenceOutputChoice}"
+                                                           Foreground="{DynamicResource TextPrimaryBrush}" Padding="0,0,0,6" />
+                                                    <ComboBox x:Name="PreferenceOutputChoice" ItemsSource="{Binding PreferenceOutputChoices}"
+                                                              ItemTemplate="{StaticResource PreferenceChoiceTemplate}" SelectedValuePath="Key"
+                                                              SelectedValue="{Binding PreferenceOutput, Mode=TwoWay}"
+                                                              AutomationProperties.Name="输出偏好：未指定、不覆盖或允许覆盖" />
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding PreferenceDraftSummary}" Style="{StaticResource Hint}" Margin="0,8,0,0" />
+                                    </StackPanel>
+                                </Expander>
+                                <Expander Header="反馈与自定义偏好（追加）">
                                     <StackPanel Margin="0,8,8,0">
                                         <TextBlock Style="{StaticResource Hint}" Text="保存到本机 · 请勿填写敏感内容" />
                                         <StackPanel Orientation="Horizontal">
@@ -452,12 +510,12 @@
                                                  Height="64" MaxLength="2000" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" />
                                         <Button Content="保存反馈到本机" Command="{Binding SaveFeedbackCommand}" HorizontalAlignment="Right" Margin="0,8" />
                                         <StackPanel Orientation="Horizontal">
-                                            <Label Content="偏好 / 更正" Target="{Binding ElementName=PreferenceInput}" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                            <Label Content="自定义偏好（追加，不替换旧项）" Target="{Binding ElementName=PreferenceInput}" Foreground="{DynamicResource TextPrimaryBrush}" />
                                             <Button Style="{StaticResource AssistantHelp}" CommandParameter="preference" AutomationProperties.Name="查看偏好与更正说明" />
                                         </StackPanel>
                                         <TextBox x:Name="PreferenceInput" Text="{Binding PreferenceText, UpdateSourceTrigger=PropertyChanged}"
                                                  Height="64" MaxLength="2000" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" />
-                                        <Button Content="保存偏好到本机" Command="{Binding SavePreferenceCommand}" HorizontalAlignment="Right" Margin="0,8" />
+                                        <Button Content="追加自定义偏好" Command="{Binding SavePreferenceCommand}" HorizontalAlignment="Right" Margin="0,8" />
                                     </StackPanel>
                                 </Expander>
                                 <Expander Header="清理个人知识（不可撤销）">
