@@ -11,6 +11,7 @@ gcm-diagnose.log
 .dotnet-home/
 .nuget/
 /tmp/
+/tests/UserAssets/downloaded/
 *.tmp
 *.bak
 /测试图/

@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$maximumBytes = 300MB
 $root = [System.IO.Path]::GetFullPath(
     [System.IO.Path]::Combine($PSScriptRoot, "..", $OutputDirectory))
 $imageDirectory = Join-Path $root "source"
@@ -88,15 +89,49 @@ foreach ($scene in $scenes.GetEnumerator()) {
         $normalizedExtension = if ($extension -eq ".jpeg") { ".jpg" } else { $extension }
         $fileName = "{0:D3}-{1}{2}" -f $sequence, $scene.Key, $normalizedExtension
         $targetPath = Join-Path $imageDirectory $fileName
+        $temporaryPath = "$targetPath.download-$PID.tmp"
 
         $downloaded = $false
         for ($attempt = 1; $attempt -le 4 -and -not $downloaded; $attempt++) {
             try {
-                Invoke-WebRequest -Uri $downloadUrl -Headers $headers -OutFile $targetPath
-                $downloaded = (Get-Item -LiteralPath $targetPath).Length -gt 0
+                Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
+                $head = Invoke-WebRequest `
+                    -Uri $downloadUrl `
+                    -Headers $headers `
+                    -Method Head
+                $contentLengthHeader = $head.Headers['Content-Length']
+                if ($contentLengthHeader -and
+                    [long]$contentLengthHeader -gt $maximumBytes) {
+                    Write-Warning (
+                        "跳过超过 300 MB 的图片：$($page.title) " +
+                        "($contentLengthHeader bytes)")
+                    break
+                }
+
+                Invoke-WebRequest `
+                    -Uri $downloadUrl `
+                    -Headers $headers `
+                    -OutFile $temporaryPath
+                $downloadedLength = (Get-Item -LiteralPath $temporaryPath).Length
+                if ($downloadedLength -le 0 -or
+                    $downloadedLength -gt $maximumBytes) {
+                    throw (
+                        "下载文件大小不合法：$downloadedLength bytes，" +
+                        "限制为 $maximumBytes bytes。")
+                }
+
+                Move-Item `
+                    -LiteralPath $temporaryPath `
+                    -Destination $targetPath `
+                    -Force
+                $downloaded = $true
                 Start-Sleep -Milliseconds $RequestDelayMilliseconds
             }
             catch {
+                Remove-Item `
+                    -LiteralPath $temporaryPath `
+                    -Force `
+                    -ErrorAction SilentlyContinue
                 Remove-Item -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue
                 if ($attempt -eq 4) {
                     Write-Warning "下载失败：$($page.title) - $($_.Exception.Message)"
@@ -108,6 +143,10 @@ foreach ($scene in $scenes.GetEnumerator()) {
         }
 
         if (-not $downloaded) {
+            Remove-Item `
+                -LiteralPath $temporaryPath `
+                -Force `
+                -ErrorAction SilentlyContinue
             $sequence--
             continue
         }

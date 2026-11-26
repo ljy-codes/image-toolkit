@@ -6,6 +6,11 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $project = Join-Path $root 'src\ImageToolkit.App\ImageToolkit.App.csproj'
 $output = Join-Path $root 'artifacts\publish\win-x64'
+$largeFileGuard = Join-Path $PSScriptRoot 'check-large-files.ps1'
+& $largeFileGuard -Root $root
+if ($LASTEXITCODE -ne 0) {
+    throw "Large-file check failed with exit code $LASTEXITCODE."
+}
 $dotnetCommand = Get-Command dotnet -ErrorAction SilentlyContinue
 $dotnet = if ($dotnetCommand) {
     $dotnetCommand.Source

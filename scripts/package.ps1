@@ -9,6 +9,11 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $publishScript = Join-Path $PSScriptRoot 'publish.ps1'
 $installerScript = Join-Path $root 'installer\ImageToolkit.iss'
 $output = Join-Path $root 'artifacts\installer'
+$largeFileGuard = Join-Path $PSScriptRoot 'check-large-files.ps1'
+& $largeFileGuard -Root $root
+if ($LASTEXITCODE -ne 0) {
+    throw "Large-file check failed with exit code $LASTEXITCODE."
+}
 $artifactsRoot = [IO.Path]::GetFullPath((Join-Path $root 'artifacts'))
 $staging = Join-Path $artifactsRoot "installer-staging-$PID"
 
