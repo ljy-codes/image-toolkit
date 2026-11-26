@@ -82,7 +82,8 @@ public sealed class CompressionSearchService
 
     public static IReadOnlyList<PixelSize> BuildResizeCandidates(
         PixelSize source,
-        CompressionOptions options)
+        CompressionOptions options,
+        int maxCandidates = 5)
     {
         ArgumentNullException.ThrowIfNull(options);
 
@@ -91,13 +92,20 @@ public sealed class CompressionSearchService
             throw new ArgumentOutOfRangeException(nameof(source));
         }
 
+        if (maxCandidates <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxCandidates));
+        }
+
         if (!options.AllowAutomaticResize || source.ShortEdge <= options.MinimumShortEdge)
         {
             return [];
         }
 
         var shortEdgeScale = (double)options.MinimumShortEdge / source.ShortEdge;
-        var minimumScale = Math.Max(options.MinimumScaleRatio, shortEdgeScale);
+        var minimumScale = Math.Max(
+            Math.Clamp(options.MinimumScaleRatio, 0.05, 0.95),
+            shortEdgeScale);
         if (minimumScale >= 1)
         {
             return [];
@@ -106,16 +114,18 @@ public sealed class CompressionSearchService
         var candidates = new List<PixelSize>();
         var scale = 0.9;
 
-        while (scale > minimumScale)
+        while (scale > minimumScale && candidates.Count < maxCandidates)
         {
             AddCandidate(scale);
             scale *= 0.9;
         }
 
-        AddCandidate(minimumScale);
+        AddCandidate(minimumScale, enforceMinimumShortEdge: false);
         return candidates;
 
-        void AddCandidate(double candidateScale)
+        void AddCandidate(
+            double candidateScale,
+            bool enforceMinimumShortEdge = true)
         {
             PixelSize size;
             if (source.Width >= source.Height)
@@ -135,15 +145,24 @@ public sealed class CompressionSearchService
                 size = new PixelSize(width, height);
             }
 
-            if (size.ShortEdge < options.MinimumShortEdge)
+            if (enforceMinimumShortEdge &&
+                size.ShortEdge < options.MinimumShortEdge)
             {
                 return;
             }
 
-            if (candidates.Count == 0 || candidates[^1] != size)
+            if (candidates.Count > 0 && candidates[^1] == size)
             {
-                candidates.Add(size);
+                return;
             }
+
+            if (candidates.Count == maxCandidates)
+            {
+                candidates[^1] = size;
+                return;
+            }
+
+            candidates.Add(size);
         }
     }
 

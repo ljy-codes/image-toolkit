@@ -47,6 +47,7 @@ public sealed class CompressionSearchServiceTests
             ProcessingRequest.Default.Compression);
 
         Assert.NotEmpty(candidates);
+        Assert.InRange(candidates.Count, 1, 5);
         Assert.All(candidates, size =>
         {
             Assert.True(size.Width >= 1000);

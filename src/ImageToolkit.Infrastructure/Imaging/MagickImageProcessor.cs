@@ -11,7 +11,7 @@ public sealed class MagickImageProcessor : IImageProcessor
     private readonly IAtomicFileWriter _fileWriter;
     private readonly IBackgroundRemovalEngine? _backgroundRemovalEngine;
     private readonly MagickMetadataProcessor _metadata = new();
-    private readonly MagickCompressionEncoder _encoder = new();
+    private readonly MagickCompressionEncoder _encoder;
     private readonly ImageResourceBudget _budget;
 
     public MagickImageProcessor(
@@ -22,6 +22,7 @@ public sealed class MagickImageProcessor : IImageProcessor
         _fileWriter = fileWriter ?? throw new ArgumentNullException(nameof(fileWriter));
         _backgroundRemovalEngine = backgroundRemovalEngine;
         _budget = budget ?? ImageResourceBudget.Default;
+        _encoder = new MagickCompressionEncoder(_budget);
     }
 
     public async Task<ImageProcessingResult> ProcessAsync(
