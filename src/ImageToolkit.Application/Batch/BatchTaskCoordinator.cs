@@ -15,7 +15,7 @@ public sealed class BatchTaskCoordinator
         CancellationToken,
         Task<ImageProcessingResult>> _process;
     private readonly AsyncPauseGate _pauseGate = new();
-    private readonly Func<long> _availableMemoryBytes;
+    private readonly Func<long>? _availableMemoryBytes;
     private ChannelReader<BatchItem>? _activeReader;
     private int _isRunning;
     private BatchRunState _state = BatchRunState.Idle;
@@ -29,8 +29,7 @@ public sealed class BatchTaskCoordinator
         Func<long>? availableMemoryBytes = null)
     {
         _process = process ?? throw new ArgumentNullException(nameof(process));
-        _availableMemoryBytes = availableMemoryBytes ??
-            (() => GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
+        _availableMemoryBytes = availableMemoryBytes;
     }
 
     public BatchRunState State => _state;
@@ -88,6 +87,7 @@ public sealed class BatchTaskCoordinator
                 ? collection.Count
                 : items.TryGetNonEnumeratedCount(out var count) ? count : (int?)null;
             var enumerated = 0;
+            var enumerationCompleted = false;
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _pauseGate.Resume();
             _state = BatchRunState.Running;
@@ -122,8 +122,14 @@ public sealed class BatchTaskCoordinator
             try
             {
                 using var enumerator = items.GetEnumerator();
-                while (!stop.IsCancellationRequested && enumerator.MoveNext())
+                while (!stop.IsCancellationRequested)
                 {
+                    if (!enumerator.MoveNext())
+                    {
+                        enumerationCompleted = true;
+                        break;
+                    }
+
                     var item = enumerator.Current;
                     enumerated++;
                     try
@@ -171,11 +177,16 @@ public sealed class BatchTaskCoordinator
                 }
             }
 
-            var summary = BuildSummary(knownTotal ?? enumerated, counts, cancellationToken);
+            var summary = BuildSummary(knownTotal ?? enumerated, counts, cancellationToken) with
+            {
+                Enumerated = enumerated,
+                IsTotalKnown = knownTotal.HasValue || enumerationCompleted
+            };
             _state = summary.State;
             Trace.WriteLine(
                 $"batch.completed workers={concurrency} queue.capacity={QueueCapacity} " +
-                $"queue.length={QueueLength} total={summary.Total} state={summary.State}");
+                $"queue.length={QueueLength} total={summary.Total} enumerated={summary.Enumerated} " +
+                $"total.known={summary.IsTotalKnown} state={summary.State}");
             return summary;
         }
         finally
@@ -339,13 +350,28 @@ public sealed class BatchTaskCoordinator
             pixels = Math.Max(pixels, (long)resize.Width.Value * resize.Height.Value);
         }
 
-        // Allow room for decoded pixels, transforms and encoder candidates. Keep three
-        // quarters of the reported memory budget for the host, native caches and runtime.
+        // A fixed working budget, not a measurement of currently free memory. The GC's
+        // TotalAvailableMemoryBytes is a runtime limit and must not increase concurrency.
+        // An explicitly supplied provider may only lower this conservative ceiling.
+        const long maximumWorkingBudget = 1024L * 1024 * 1024;
         const long overhead = 64L * 1024 * 1024;
         var bytesPerItem = pixels > (long.MaxValue - overhead) / 32
             ? long.MaxValue
             : pixels * 32 + overhead;
-        var budget = Math.Max(0, _availableMemoryBytes()) / 4;
+        var budget = maximumWorkingBudget;
+        if (_availableMemoryBytes is not null)
+        {
+            try
+            {
+                budget = Math.Min(budget, Math.Max(0, _availableMemoryBytes()) / 4);
+            }
+            catch (Exception exception)
+            {
+                Trace.WriteLine($"batch.memory-budget.unavailable: {exception}");
+                return 1;
+            }
+        }
+
         return (int)Math.Clamp(budget / bytesPerItem, 1, requestedWorkers);
     }
 

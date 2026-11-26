@@ -1,3 +1,4 @@
+using System.Text.Json;
 using ImageToolkit.Application.Batch;
 using ImageToolkit.Domain.Enums;
 using ImageToolkit.Domain.Models;
@@ -40,7 +41,8 @@ public sealed class BatchTaskCoordinatorTests
             return ImageProcessingResult.Completed(item.SourcePath, item.SourcePath + ".out", 1);
         }, () => 64L * 1024 * 1024 * 1024);
         var run = coordinator.RunAsync(
-            Items(), ProcessingRequest.Default, workers, null, CancellationToken.None);
+            Items(), ProcessingRequest.Default, workers, null, CancellationToken.None,
+            new PixelSize(2000, 2000));
         try
         {
             await allWorkersStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -87,6 +89,143 @@ public sealed class BatchTaskCoordinatorTests
         Assert.InRange(enumerated, 1, 6);
         Assert.Equal(BatchRunState.Cancelled, summary.State);
         Assert.Equal(summary.Total, summary.Cancelled);
+        AssertEnumerationSummary(summary, enumerated, false);
+    }
+
+    [Fact]
+    public async Task Fully_enumerated_lazy_input_has_a_known_total_even_when_cancelled_after_enumeration()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var enumerated = 0;
+        IEnumerable<BatchItem> Items()
+        {
+            for (var index = 0; index < 3; index++)
+            {
+                enumerated++;
+                yield return BatchItem.Waiting($"{index}.jpg");
+            }
+        }
+
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var coordinator = new BatchTaskCoordinator(async (item, _, _) =>
+        {
+            await release.Task;
+            return ImageProcessingResult.Completed(item.SourcePath, "out", 1);
+        });
+        var run = coordinator.RunAsync(
+            Items(), ProcessingRequest.Default, 1, null, cancellation.Token);
+        Assert.Equal(3, enumerated); // All three entries fit in the bounded queue.
+        cancellation.Cancel();
+        release.TrySetResult();
+
+        var summary = await run.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(3, summary.Total);
+        AssertEnumerationSummary(summary, 3, true);
+    }
+
+    [Fact]
+    public async Task Completed_lazy_input_reports_its_enumerated_total()
+    {
+        IEnumerable<BatchItem> Items()
+        {
+            yield return BatchItem.Waiting("1.jpg");
+            yield return BatchItem.Waiting("2.jpg");
+        }
+
+        var coordinator = new BatchTaskCoordinator((item, _, _) =>
+            Task.FromResult(ImageProcessingResult.Completed(item.SourcePath, "out", 1)));
+
+        var summary = await coordinator.RunAsync(
+            Items(), ProcessingRequest.Default, 1, null, CancellationToken.None);
+
+        Assert.Equal(2, summary.Total);
+        Assert.Equal(2, summary.Completed);
+        AssertEnumerationSummary(summary, 2, true);
+    }
+
+    [Fact]
+    public async Task Cancellation_before_lazy_enumeration_reports_zero_seen_and_unknown_total()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var enumerated = 0;
+        IEnumerable<BatchItem> Items()
+        {
+            enumerated++;
+            yield return BatchItem.Waiting("unseen.jpg");
+        }
+
+        var coordinator = new BatchTaskCoordinator((item, _, _) =>
+            Task.FromResult(ImageProcessingResult.Completed(item.SourcePath, "out", 1)));
+
+        var summary = await coordinator.RunAsync(
+            Items(), ProcessingRequest.Default, 1, null, cancellation.Token);
+
+        Assert.Equal(0, summary.Total);
+        Assert.Equal(0, enumerated);
+        Assert.Equal(BatchRunState.Cancelled, summary.State);
+        AssertEnumerationSummary(summary, 0, false);
+    }
+
+    [Fact]
+    public void Legacy_summary_constructor_keeps_a_known_total_by_default()
+    {
+        var summary = new BatchSummary(BatchRunState.Completed, 3, 3, 0, 0, 0);
+        var (_, total, completed, _, _, _) = summary;
+
+        Assert.Equal(3, total);
+        Assert.Equal(3, completed);
+        AssertEnumerationSummary(summary, 3, true);
+    }
+
+    [Theory]
+    [InlineData(6000, 4000)]
+    [InlineData(8000, 6000)]
+    public async Task Large_images_remain_serial_even_when_memory_provider_reports_a_large_limit(
+        int width, int height)
+    {
+        var started = 0;
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var coordinator = new BatchTaskCoordinator(async (item, _, _) =>
+        {
+            Interlocked.Increment(ref started);
+            firstStarted.TrySetResult();
+            await release.Task;
+            return ImageProcessingResult.Completed(item.SourcePath, "out", 1);
+        }, () => 64L * 1024 * 1024 * 1024);
+        var run = coordinator.RunAsync(
+            Enumerable.Range(0, 20).Select(index => BatchItem.Waiting($"{index}.jpg")),
+            ProcessingRequest.Default, 4, null, CancellationToken.None, new PixelSize(width, height));
+        try
+        {
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Task.Delay(100);
+            Assert.Equal(1, coordinator.EffectiveWorkerCount);
+            Assert.Equal(1, Volatile.Read(ref started));
+            Assert.Equal(4, coordinator.QueueCapacity);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await run.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [Fact]
+    public async Task Unavailable_memory_provider_falls_back_to_serial_processing()
+    {
+        var coordinator = new BatchTaskCoordinator(
+            (item, _, _) => Task.FromResult(ImageProcessingResult.Completed(item.SourcePath, "out", 1)),
+            () => throw new InvalidOperationException("Memory information is unavailable."));
+
+        var summary = await coordinator.RunAsync(
+            [BatchItem.Waiting("1.jpg"), BatchItem.Waiting("2.jpg")],
+            ProcessingRequest.Default, 4, null, CancellationToken.None, new PixelSize(2000, 2000));
+
+        Assert.Equal(2, summary.Completed);
+        Assert.Equal(1, coordinator.EffectiveWorkerCount);
     }
 
     [Fact]
@@ -403,6 +542,11 @@ public sealed class BatchTaskCoordinatorTests
         Assert.Equal(items.Length, summary.Cancelled);
         Assert.Equal(items.Length, cancelled.Length);
         Assert.Equal(items.Length, cancelled.Select(item => item.SourcePath).Distinct().Count());
+        var serialized = JsonSerializer.SerializeToElement(summary);
+        Assert.True(serialized.TryGetProperty("IsTotalKnown", out var isTotalKnown));
+        Assert.True(isTotalKnown.GetBoolean());
+        Assert.True(serialized.TryGetProperty("Enumerated", out var enumerated));
+        Assert.InRange(enumerated.GetInt32(), 1, 6);
     }
 
     [Fact]
@@ -523,5 +667,14 @@ public sealed class BatchTaskCoordinatorTests
     private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
     {
         public void Report(T value) => report(value);
+    }
+
+    private static void AssertEnumerationSummary(BatchSummary summary, int enumerated, bool isTotalKnown)
+    {
+        var serialized = JsonSerializer.SerializeToElement(summary);
+        Assert.True(serialized.TryGetProperty("Enumerated", out var seen));
+        Assert.Equal(enumerated, seen.GetInt32());
+        Assert.True(serialized.TryGetProperty("IsTotalKnown", out var known));
+        Assert.Equal(isTotalKnown, known.GetBoolean());
     }
 }

@@ -118,6 +118,12 @@ internal sealed class OutputReservation : IDisposable
     private const string Signature = "ImageToolkit.OutputReservation.v1";
     private static readonly ConcurrentDictionary<string, OutputReservation> Owned =
         new(StringComparer.OrdinalIgnoreCase);
+    private const int MaximumCleanupDirectories = 128;
+    private static readonly TimeSpan CleanupInterval = TimeSpan.FromMinutes(1);
+    private static readonly object CleanupLock = new();
+    private static readonly Dictionary<string, long> LastCleanup =
+        new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Queue<string> CleanupDirectories = new();
     private static readonly long ProcessStartTicks =
         Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks;
     private readonly FileStream _handle;
@@ -133,7 +139,10 @@ internal sealed class OutputReservation : IDisposable
 
     public string Token { get; }
 
-    public static bool TryReserve(string targetPath)
+    public static bool TryReserve(string targetPath) =>
+        TryReserve(targetPath, reclaimStale: true);
+
+    private static bool TryReserve(string targetPath, bool reclaimStale)
     {
         targetPath = Path.GetFullPath(targetPath);
         if (File.Exists(targetPath) || Directory.Exists(targetPath))
@@ -175,7 +184,10 @@ internal sealed class OutputReservation : IDisposable
         }
         catch (IOException) when (!created && (File.Exists(marker) || Directory.Exists(marker)))
         {
-            return false;
+            // A throttled directory sweep must not leave a just-abandoned name blocked.
+            // Revalidate this marker on disk, then retry CreateNew at most once.
+            return reclaimStale && TryCleanupStaleMarker(marker) &&
+                   TryReserve(targetPath, reclaimStale: false);
         }
         catch
         {
@@ -249,43 +261,76 @@ internal sealed class OutputReservation : IDisposable
 
     public static void CleanupStale(string directory)
     {
+        directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        lock (CleanupLock)
+        {
+            var now = Stopwatch.GetTimestamp();
+            var knownDirectory = LastCleanup.TryGetValue(directory, out var last);
+            if (knownDirectory && Stopwatch.GetElapsedTime(last, now) < CleanupInterval)
+            {
+                return;
+            }
+
+            if (!knownDirectory)
+            {
+                if (LastCleanup.Count >= MaximumCleanupDirectories)
+                {
+                    LastCleanup.Remove(CleanupDirectories.Dequeue());
+                }
+
+                CleanupDirectories.Enqueue(directory);
+            }
+
+            // This cache only schedules cleanup. File existence and reservation ownership
+            // are always checked on disk, including after a cached directory is evicted.
+            LastCleanup[directory] = now;
+        }
+
         foreach (var marker in Directory.EnumerateFiles(directory, "*" + Suffix))
         {
-            try
-            {
-                // Share delete only after holding a read handle: a replacement cannot be
-                // created between ownership validation and deletion on Windows.
-                using var handle = new FileStream(
-                    marker, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-                if (handle.Length > 256)
-                {
-                    continue;
-                }
+            TryCleanupStaleMarker(marker);
+        }
+    }
 
-                using var reader = new StreamReader(handle, Encoding.UTF8, leaveOpen: true);
-                var fields = reader.ReadToEnd().Split('\n');
-                if (fields.Length != 4 || fields[0] != Signature ||
-                    !int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var pid) ||
-                    pid <= 0 ||
-                    !long.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out var start) ||
-                    !Guid.TryParseExact(fields[3], "N", out _) ||
-                    IsProcessAlive(pid, start))
-                {
-                    continue;
-                }
+    private static bool TryCleanupStaleMarker(string marker)
+    {
+        try
+        {
+            // Share delete only after holding a read handle: a replacement cannot be
+            // created between ownership validation and deletion on Windows.
+            using var handle = new FileStream(
+                marker, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (handle.Length > 256)
+            {
+                return false;
+            }
 
-                var targetPath = marker[..^Suffix.Length];
-                File.Delete(TemporaryPath(targetPath, fields[3]));
-                File.Delete(marker);
-            }
-            catch (IOException)
+            using var reader = new StreamReader(handle, Encoding.UTF8, leaveOpen: true);
+            var fields = reader.ReadToEnd().Split('\n');
+            if (fields.Length != 4 || fields[0] != Signature ||
+                !int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var pid) ||
+                pid <= 0 ||
+                !long.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out var start) ||
+                !Guid.TryParseExact(fields[3], "N", out _) ||
+                IsProcessAlive(pid, start))
             {
-                // A live owner, another cleanup, or a file still in use owns this marker.
+                return false;
             }
-            catch (UnauthorizedAccessException)
-            {
-                // Uncertain ownership/permissions are never a reason to remove a file.
-            }
+
+            var targetPath = marker[..^Suffix.Length];
+            File.Delete(TemporaryPath(targetPath, fields[3]));
+            File.Delete(marker);
+            return true;
+        }
+        catch (IOException)
+        {
+            // A live owner, another cleanup, or a file still in use owns this marker.
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Uncertain ownership/permissions are never a reason to remove a file.
+            return false;
         }
     }
 

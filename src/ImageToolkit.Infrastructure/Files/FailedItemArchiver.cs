@@ -68,7 +68,19 @@ public sealed class FailedItemArchiver : IFailedItemArchiver, IDisposable
         }
         finally
         {
-            File.Delete(temporaryPath);
+            try
+            {
+                File.Delete(temporaryPath);
+            }
+            catch (IOException exception)
+            {
+                Trace.WriteLine($"archive.cleanup.failed: {exception}");
+            }
+            catch (UnauthorizedAccessException exception)
+            {
+                Trace.WriteLine($"archive.cleanup.failed: {exception}");
+            }
+
             Trace.WriteLine(
                 $"archive.copy duration.ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}");
         }

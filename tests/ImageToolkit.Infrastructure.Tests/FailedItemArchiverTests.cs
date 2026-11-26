@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using ImageToolkit.Domain.Models;
 using ImageToolkit.Infrastructure.Files;
 
@@ -7,6 +9,77 @@ public sealed class FailedItemArchiverTests : IDisposable
 {
     private readonly string _directory =
         Path.Combine(Path.GetTempPath(), "ImageToolkitTests", Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task Cleanup_access_denied_does_not_replace_the_original_copy_failure()
+    {
+        var root = Path.Combine(_directory, "source");
+        Directory.CreateDirectory(root);
+        var source = Path.Combine(root, "locked.png");
+        await File.WriteAllBytesAsync(source, new byte[1024 * 1024]);
+        using var sourceLock = new FileStream(
+            source, FileMode.Open, FileAccess.Read, FileShare.Read);
+        sourceLock.Lock(128 * 1024, 128 * 1024);
+        var failedDirectory = Directory.CreateDirectory(Path.Combine(_directory, "source-未处理"));
+        var originalSecurity = failedDirectory.GetAccessControl();
+        var deniedSecurity = failedDirectory.GetAccessControl();
+        var user = WindowsIdentity.GetCurrent().User!;
+        deniedSecurity.AddAccessRule(new FileSystemAccessRule(
+            user, FileSystemRights.DeleteSubdirectoriesAndFiles, AccessControlType.Deny));
+        deniedSecurity.AddAccessRule(new FileSystemAccessRule(
+            user, FileSystemRights.Delete, InheritanceFlags.ObjectInherit,
+            PropagationFlags.InheritOnly, AccessControlType.Deny));
+        using var archiver = new FailedItemArchiver();
+        try
+        {
+            failedDirectory.SetAccessControl(deniedSecurity);
+
+            var exception = await Assert.ThrowsAsync<IOException>(() => archiver.ArchiveAsync(
+                ImageImportEntry.FromFolder(root, source),
+                ImageProcessingResult.Failed(source, "read.failed", "failed"),
+                CancellationToken.None));
+
+            Assert.Equal(unchecked((int)0x80070021), exception.HResult); // Source byte-range lock.
+            Assert.Single(Directory.EnumerateFiles(failedDirectory.FullName, "*.tmp-*"));
+            Assert.False(File.Exists(Path.Combine(failedDirectory.FullName, "locked.png")));
+            Assert.False(File.Exists(Path.Combine(failedDirectory.FullName, "失败原因.csv")));
+        }
+        finally
+        {
+            failedDirectory.SetAccessControl(originalSecurity);
+            foreach (var temporaryPath in Directory.EnumerateFiles(failedDirectory.FullName, "*.tmp-*"))
+            {
+                var temporaryFile = new FileInfo(temporaryPath);
+                var security = temporaryFile.GetAccessControl();
+                security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                security.AddAccessRule(new FileSystemAccessRule(
+                    user, FileSystemRights.FullControl, AccessControlType.Allow));
+                temporaryFile.SetAccessControl(security);
+            }
+
+            sourceLock.Unlock(128 * 1024, 128 * 1024);
+        }
+    }
+
+    [Fact]
+    public async Task Publish_failure_is_propagated_and_temporary_copy_is_removed()
+    {
+        var root = Path.Combine(_directory, "source");
+        Directory.CreateDirectory(root);
+        var source = Path.Combine(root, "photo.png");
+        await File.WriteAllBytesAsync(source, [1, 2, 3]);
+        var failedRoot = Path.Combine(_directory, "source-未处理");
+        Directory.CreateDirectory(Path.Combine(failedRoot, "photo.png"));
+        using var archiver = new FailedItemArchiver();
+
+        await Assert.ThrowsAnyAsync<IOException>(() => archiver.ArchiveAsync(
+            ImageImportEntry.FromFolder(root, source),
+            ImageProcessingResult.Failed(source, "read.failed", "failed"),
+            CancellationToken.None));
+
+        Assert.Empty(Directory.EnumerateFiles(failedRoot));
+        Assert.Equal([1, 2, 3], await File.ReadAllBytesAsync(source));
+    }
 
     [Fact]
     public async Task Interrupted_copy_does_not_publish_a_partial_archive_or_reports()

@@ -140,6 +140,72 @@ public sealed class OutputPathResolverTests : IDisposable
     }
 
     [Fact]
+    public void Repeated_resolves_defer_unrelated_stale_cleanup_but_reclaim_the_requested_name()
+    {
+        Directory.CreateDirectory(_directory);
+        var resolver = new OutputPathResolver();
+        var first = resolver.Resolve(CreateSource("first.jpg"), OutputOptions.Default, ".jpg");
+        resolver.ReleaseReservation(first);
+        var unrelated = Path.Combine(_directory, "unrelated.jpg");
+        WriteStaleReservation(unrelated);
+        var requested = Path.Combine(_directory, "second-已处理.jpg");
+        WriteStaleReservation(requested);
+
+        var resolved = resolver.Resolve(CreateSource("second.jpg"), OutputOptions.Default, ".jpg");
+
+        Assert.Equal(requested, resolved);
+        Assert.True(File.Exists(unrelated + ReservationSuffix));
+        Assert.Contains($"\n{Environment.ProcessId}\n", File.ReadAllText(resolved + ReservationSuffix));
+    }
+
+    [Fact]
+    public void Cleanup_history_evicts_old_directories_instead_of_retaining_every_path()
+    {
+        Directory.CreateDirectory(_directory);
+        var source = CreateSource("photo.jpg");
+        var resolver = new OutputPathResolver();
+        for (var index = 0; index < 256; index++)
+        {
+            var options = OutputOptions.Default with
+            {
+                Mode = OutputMode.SpecificDirectory,
+                DirectoryPath = Path.Combine(_directory, $"output-{index}")
+            };
+            var reserved = resolver.Resolve(source, options, ".jpg");
+            resolver.ReleaseReservation(reserved);
+        }
+
+        var firstDirectory = Path.Combine(_directory, "output-0");
+        var stale = Path.Combine(firstDirectory, "unrelated.jpg");
+        WriteStaleReservation(stale);
+        var resolved = resolver.Resolve(source, OutputOptions.Default with
+        {
+            Mode = OutputMode.SpecificDirectory,
+            DirectoryPath = firstDirectory
+        }, ".jpg");
+
+        Assert.False(File.Exists(stale + ReservationSuffix));
+        Assert.True(File.Exists(resolved + ReservationSuffix));
+    }
+
+    [Fact]
+    public void Throttled_cleanup_still_observes_files_created_after_the_previous_resolve()
+    {
+        Directory.CreateDirectory(_directory);
+        var source = CreateSource("photo.jpg");
+        var resolver = new OutputPathResolver();
+        var first = resolver.Resolve(source, OutputOptions.Default, ".jpg");
+        resolver.ReleaseReservation(first);
+        File.WriteAllBytes(first, []);
+
+        var second = resolver.Resolve(source, OutputOptions.Default, ".jpg");
+
+        Assert.Equal(Path.Combine(_directory, "photo-已处理-2.jpg"), second);
+        Assert.True(File.Exists(first));
+        Assert.Equal(0, new FileInfo(first).Length);
+    }
+
+    [Fact]
     public async Task Other_process_reservation_survives_until_its_owner_exits()
     {
         Directory.CreateDirectory(_directory);
@@ -243,4 +309,8 @@ public sealed class OutputPathResolverTests : IDisposable
         File.WriteAllBytes(path, [1]);
         return path;
     }
+
+    private static void WriteStaleReservation(string target) =>
+        File.WriteAllText(target + ReservationSuffix,
+            $"ImageToolkit.OutputReservation.v1\n{int.MaxValue}\n1\n{Guid.NewGuid():N}");
 }
