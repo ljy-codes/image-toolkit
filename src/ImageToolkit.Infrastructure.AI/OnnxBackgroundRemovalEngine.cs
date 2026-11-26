@@ -17,7 +17,7 @@ public sealed class OnnxBackgroundRemovalEngine :
     private readonly SemaphoreSlim _inferenceGate = new(1, 1);
     private readonly object _sessionGate = new();
     private InferenceSession? _session;
-    private (string Path, long Length, DateTime Modified)? _sessionIdentity;
+    private (string Path, long Length, DateTime Modified, string? Version)? _sessionIdentity;
     private bool _disposed;
 
     public OnnxBackgroundRemovalEngine(
@@ -51,8 +51,10 @@ public sealed class OnnxBackgroundRemovalEngine :
             using var modelLease = _modelManager is LocalAiModelManager localManager
                 ? await localManager.AcquireUsageAsync(cancellationToken).ConfigureAwait(false)
                 : null;
-            var modelPath = await _modelManager.GetModelPathAsync(
-                AiModelManifest.HrMattingModelId, cancellationToken).ConfigureAwait(false);
+            var modelPath = _modelManager is LocalAiModelManager lockedManager
+                ? lockedManager.GetModelPathUnderLease(AiModelManifest.HrMattingModelId)
+                : await _modelManager.GetModelPathAsync(
+                    AiModelManifest.HrMattingModelId, cancellationToken).ConfigureAwait(false);
             using var bufferedInput = input.CanSeek ? null : new FileStream(
                 Path.Combine(Path.GetTempPath(), $"image-toolkit-ai-{Guid.NewGuid():N}.tmp"),
                 FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 64 * 1024,
@@ -73,18 +75,13 @@ public sealed class OnnxBackgroundRemovalEngine :
             }
 
             imageInput.Position = position;
-            using var image = new MagickImage(imageInput);
-            _budget.ValidateDimensions(
-                checked((int)image.Width),
-                checked((int)image.Height),
-                "AI");
             var session = GetSession(modelPath);
             var inputName = session.InputMetadata.Keys.First();
             var (inputWidth, inputHeight) = ResolveInputSize(
                 session.InputMetadata[inputName].Dimensions);
             _budget.ValidateTensor(inputWidth, inputHeight, "AI输入");
             var tensor = CreateInputTensor(
-                image, inputWidth, inputHeight, cancellationToken);
+                imageInput, inputWidth, inputHeight, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             using var results = session.Run(
             [
@@ -107,6 +104,11 @@ public sealed class OnnxBackgroundRemovalEngine :
                     maskTensor.Dimensions[^2],
                     "AI输出");
             }
+            // Preprocessing owns and releases its resized image before the full RGBA result is read.
+            imageInput.Position = position;
+            using var image = new MagickImage(imageInput);
+            _budget.ValidateDimensions(
+                checked((int)image.Width), checked((int)image.Height), "AI");
             ApplyMaskWithCancellation(image, maskTensor, cancellationToken);
             image.Format = MagickFormat.Png;
             image.Write(output);
@@ -158,7 +160,10 @@ public sealed class OnnxBackgroundRemovalEngine :
         lock (_sessionGate)
         {
             var file = new FileInfo(modelPath);
-            var identity = (file.FullName, file.Length, file.LastWriteTimeUtc);
+            var identity = (file.FullName, file.Length, file.LastWriteTimeUtc,
+                _modelManager is LocalAiModelManager
+                    ? LocalAiModelManager.GetModelVersionUnderLease(modelPath)
+                    : null);
             if (_session is not null && _sessionIdentity == identity)
             {
                 return _session;
@@ -253,17 +258,16 @@ public sealed class OnnxBackgroundRemovalEngine :
     }
 
     private static DenseTensor<float> CreateInputTensor(
-        MagickImage source,
+        Stream source,
         int inputWidth,
         int inputHeight,
         CancellationToken cancellationToken)
     {
-        using var resized = source.CloneAndMutate(clone =>
+        cancellationToken.ThrowIfCancellationRequested();
+        using var resized = new MagickImage(source);
+        resized.Resize(new MagickGeometry((uint)inputWidth, (uint)inputHeight)
         {
-            clone.Resize(new MagickGeometry((uint)inputWidth, (uint)inputHeight)
-            {
-                IgnoreAspectRatio = true
-            });
+            IgnoreAspectRatio = true
         });
         resized.BackgroundColor = MagickColors.White;
         if (resized.HasAlpha)
@@ -274,25 +278,21 @@ public sealed class OnnxBackgroundRemovalEngine :
         resized.ColorSpace = ColorSpace.sRGB;
         var tensor = new DenseTensor<float>(
             new[] { 1, 3, inputHeight, inputWidth });
-        var means = new[] { 0.485f, 0.456f, 0.406f };
-        var standardDeviations = new[] { 0.229f, 0.224f, 0.225f };
-
+        var values = tensor.Buffer.Span;
+        var planeSize = checked(inputWidth * inputHeight);
+        var channelCount = checked((int)resized.ChannelCount);
         using var pixels = resized.GetPixels();
         for (var y = 0; y < inputHeight; y++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var bytes = pixels.ToByteArray(
-                0, y, (uint)inputWidth, 1, PixelMapping.RGB)
-                ?? throw new InvalidDataException("无法读取图片像素。");
+            var bytes = pixels.GetReadOnlyArea(0, y, (uint)inputWidth, 1);
             for (var x = 0; x < inputWidth; x++)
             {
-                var pixelOffset = x * 3;
-                for (var channel = 0; channel < 3; channel++)
-                {
-                    var value = bytes[pixelOffset + channel] / 255f;
-                    tensor[0, channel, y, x] =
-                        (value - means[channel]) / standardDeviations[channel];
-                }
+                var pixelOffset = x * channelCount;
+                var offset = y * inputWidth + x;
+                values[offset] = (bytes[pixelOffset] / 255f - 0.485f) / 0.229f;
+                values[planeSize + offset] = (bytes[pixelOffset + 1] / 255f - 0.456f) / 0.224f;
+                values[2 * planeSize + offset] = (bytes[pixelOffset + 2] / 255f - 0.406f) / 0.225f;
             }
         }
 

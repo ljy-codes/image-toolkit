@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using ImageToolkit.Domain.Interfaces;
@@ -7,10 +8,13 @@ namespace ImageToolkit.Infrastructure.AI;
 
 public sealed class LocalAiModelManager : IAiModelManager
 {
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> UsageGates =
+        new(StringComparer.OrdinalIgnoreCase);
+    private const int MaxSidecarBytes = 1024;
     private readonly HttpClient _httpClient;
     private readonly string _modelDirectory;
     private readonly IReadOnlyDictionary<string, AiModelManifest> _manifests;
-    private readonly SemaphoreSlim _usageGate = new(1, 1);
+    private readonly SemaphoreSlim _usageGate;
     internal event Action? ModelsChanging;
 
     internal async Task<IDisposable> AcquireUsageAsync(CancellationToken cancellationToken)
@@ -32,32 +36,37 @@ public sealed class LocalAiModelManager : IAiModelManager
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         ArgumentException.ThrowIfNullOrWhiteSpace(modelDirectory);
-        _modelDirectory = Path.GetFullPath(modelDirectory);
+        _modelDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(modelDirectory));
+        _usageGate = UsageGates.GetOrAdd(_modelDirectory, _ => new SemaphoreSlim(1, 1));
         _manifests = (manifests ?? AiModelManifest.Defaults).ToDictionary(
             manifest => manifest.ModelId,
             StringComparer.OrdinalIgnoreCase);
     }
 
-    public Task<AiModelStatus> GetStatusAsync(
+    public async Task<AiModelStatus> GetStatusAsync(
         string modelId,
         CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        using var lease = await AcquireUsageAsync(cancellationToken).ConfigureAwait(false);
+        return GetStatusUnderLease(modelId);
+    }
+
+    private AiModelStatus GetStatusUnderLease(string modelId)
+    {
         var manifest = GetManifest(modelId);
         var path = GetModelPath(manifest);
         var installed = File.Exists(path) &&
                         new FileInfo(path).Length == manifest.SizeBytes &&
-                        File.Exists(GetHashPath(path)) &&
                         string.Equals(
-                            File.ReadAllText(GetHashPath(path)).Trim(),
+                            ReadSmallSidecar(GetHashPath(path))?.Trim(),
                             manifest.Sha256,
                             StringComparison.OrdinalIgnoreCase);
-        return Task.FromResult(new AiModelStatus(
+        return new AiModelStatus(
             manifest.ModelId,
             manifest.DisplayName,
             manifest.SizeBytes,
             installed,
-            manifest.License));
+            manifest.License);
     }
 
     public async Task InstallModelAsync(
@@ -74,6 +83,7 @@ public sealed class LocalAiModelManager : IAiModelManager
             downloadDirectory,
             $"{manifest.FileName}.{Guid.NewGuid():N}.tmp");
         var temporaryHashPath = temporaryPath + ".sha256.tmp";
+        var temporaryVersionPath = temporaryPath + ".version.tmp";
         var targetPath = GetModelPath(manifest);
 
         try
@@ -138,8 +148,10 @@ public sealed class LocalAiModelManager : IAiModelManager
                 temporaryHashPath,
                 manifest.Sha256,
                 cancellationToken).ConfigureAwait(false);
+            await WriteModelVersionAsync(temporaryVersionPath, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             ModelsChanging?.Invoke();
+            File.Move(temporaryVersionPath, GetVersionPath(targetPath), true);
             File.Move(temporaryHashPath, GetHashPath(targetPath), true);
             File.Move(temporaryPath, targetPath, true);
             progress?.Report(100);
@@ -148,6 +160,7 @@ public sealed class LocalAiModelManager : IAiModelManager
         {
             DeleteFileIfExists(temporaryPath);
             DeleteFileIfExists(temporaryHashPath);
+            DeleteFileIfExists(temporaryVersionPath);
         }
     }
 
@@ -156,6 +169,7 @@ public sealed class LocalAiModelManager : IAiModelManager
         IProgress<double>? progress,
         CancellationToken cancellationToken)
     {
+        using var lease = await AcquireUsageAsync(cancellationToken).ConfigureAwait(false);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
         var fullSourcePath = Path.GetFullPath(sourcePath);
         if (!File.Exists(fullSourcePath))
@@ -186,9 +200,7 @@ public sealed class LocalAiModelManager : IAiModelManager
             throw CreateUnsupportedLocalModelException();
         }
 
-        return await GetStatusAsync(
-            manifest.ModelId,
-            cancellationToken).ConfigureAwait(false);
+        return GetStatusUnderLease(manifest.ModelId);
     }
 
     public async Task ImportLocalModelAsync(
@@ -218,6 +230,7 @@ public sealed class LocalAiModelManager : IAiModelManager
             var existingModelHashTemporaryPath = Path.Combine(
                 importDirectory,
                 $"{manifest.FileName}.{Guid.NewGuid():N}.sha256.tmp");
+            var existingModelVersionTemporaryPath = existingModelHashTemporaryPath + ".version.tmp";
             await ValidateModelFileAsync(
                 fullSourcePath,
                 manifest,
@@ -229,7 +242,11 @@ public sealed class LocalAiModelManager : IAiModelManager
                     existingModelHashTemporaryPath,
                     manifest.Sha256,
                     cancellationToken).ConfigureAwait(false);
+                await WriteModelVersionAsync(existingModelVersionTemporaryPath, cancellationToken)
+                    .ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
+                ModelsChanging?.Invoke();
+                File.Move(existingModelVersionTemporaryPath, GetVersionPath(targetPath), true);
                 File.Move(
                     existingModelHashTemporaryPath,
                     GetHashPath(targetPath),
@@ -238,6 +255,7 @@ public sealed class LocalAiModelManager : IAiModelManager
             finally
             {
                 DeleteFileIfExists(existingModelHashTemporaryPath);
+                DeleteFileIfExists(existingModelVersionTemporaryPath);
             }
 
             return;
@@ -247,6 +265,7 @@ public sealed class LocalAiModelManager : IAiModelManager
             importDirectory,
             $"{manifest.FileName}.{Guid.NewGuid():N}.tmp");
         var temporaryHashPath = temporaryPath + ".sha256.tmp";
+        var temporaryVersionPath = temporaryPath + ".version.tmp";
 
         try
         {
@@ -269,8 +288,10 @@ public sealed class LocalAiModelManager : IAiModelManager
                 temporaryHashPath,
                 manifest.Sha256,
                 cancellationToken).ConfigureAwait(false);
+            await WriteModelVersionAsync(temporaryVersionPath, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             ModelsChanging?.Invoke();
+            File.Move(temporaryVersionPath, GetVersionPath(targetPath), true);
             File.Move(temporaryHashPath, GetHashPath(targetPath), true);
             File.Move(temporaryPath, targetPath, true);
             progress?.Report(100);
@@ -279,6 +300,7 @@ public sealed class LocalAiModelManager : IAiModelManager
         {
             DeleteFileIfExists(temporaryPath);
             DeleteFileIfExists(temporaryHashPath);
+            DeleteFileIfExists(temporaryVersionPath);
         }
     }
 
@@ -300,15 +322,21 @@ public sealed class LocalAiModelManager : IAiModelManager
         {
             File.Delete(hashPath);
         }
-
+        DeleteFileIfExists(GetVersionPath(path));
     }
 
     public async Task<string> GetModelPathAsync(
         string modelId,
         CancellationToken cancellationToken)
     {
-        var status = await GetStatusAsync(modelId, cancellationToken)
-            .ConfigureAwait(false);
+        using var lease = await AcquireUsageAsync(cancellationToken).ConfigureAwait(false);
+        return GetModelPathUnderLease(modelId);
+    }
+
+    // The engine already owns the usage lease. Re-entering a public query would deadlock.
+    internal string GetModelPathUnderLease(string modelId)
+    {
+        var status = GetStatusUnderLease(modelId);
         if (!status.IsInstalled)
         {
             throw new FileNotFoundException(
@@ -329,6 +357,45 @@ public sealed class LocalAiModelManager : IAiModelManager
         Path.Combine(_modelDirectory, manifest.FileName);
 
     private static string GetHashPath(string modelPath) => modelPath + ".sha256";
+
+    private static string GetVersionPath(string modelPath) => modelPath + ".version";
+
+    // Called only while holding the directory usage lease; legacy installations have no version.
+    // External replacements preserving length, mtime and this sidecar remain undetectable.
+    internal static string? GetModelVersionUnderLease(string modelPath) =>
+        ReadSmallSidecar(GetVersionPath(modelPath));
+
+    private static Task WriteModelVersionAsync(string temporaryPath, CancellationToken cancellationToken) =>
+        WriteDurableTextFileAsync(temporaryPath, Guid.NewGuid().ToString("N"), cancellationToken);
+
+    private static string? ReadSmallSidecar(string path)
+    {
+        var file = new FileInfo(path);
+        if (!file.Exists || file.Length > MaxSidecarBytes)
+        {
+            return null;
+        }
+
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (stream.Length > MaxSidecarBytes)
+        {
+            return null;
+        }
+
+        // Bound the read even if an external writer grows the file after the metadata check.
+        Span<byte> bytes = stackalloc byte[MaxSidecarBytes + 1];
+        var length = 0;
+        while (length < bytes.Length)
+        {
+            var read = stream.Read(bytes[length..]);
+            if (read == 0) break;
+            length += read;
+        }
+
+        return length > MaxSidecarBytes
+            ? null
+            : Encoding.UTF8.GetString(bytes[..length]).TrimStart('\uFEFF');
+    }
 
     private static InvalidDataException CreateUnsupportedLocalModelException() =>
         new("所选文件不是当前版本支持的 BiRefNet HR Matting 模型。");

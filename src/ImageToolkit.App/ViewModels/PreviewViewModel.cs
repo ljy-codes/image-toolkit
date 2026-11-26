@@ -9,6 +9,8 @@ namespace ImageToolkit.App.ViewModels;
 
 public sealed partial class PreviewViewModel : ObservableObject
 {
+    private const int MaximumPreviewWidth = 1400;
+    private const int MaximumPreviewHeight = 1000;
     private readonly BuildPreviewUseCase _buildPreview;
     private readonly SemaphoreSlim _renderGate = new(1, 1);
     private long _requestVersion;
@@ -48,8 +50,8 @@ public sealed partial class PreviewViewModel : ObservableObject
             var preview = await _buildPreview.ExecuteAsync(
                 sourcePath,
                 request,
-                1400,
-                1000,
+                MaximumPreviewWidth,
+                MaximumPreviewHeight,
                 cancellationToken);
             var processed = await Task.Run(
                 () => LoadBitmap(preview.Bytes), cancellationToken);
@@ -96,6 +98,11 @@ public sealed partial class PreviewViewModel : ObservableObject
 
     private static BitmapImage LoadBitmap(string path)
     {
+        if (new FileInfo(path).Length > 314572800)
+        {
+            throw new InvalidDataException("预览文件超过 300 MiB 限制。");
+        }
+
         using var stream = File.OpenRead(path);
         return LoadBitmap(stream);
     }
@@ -108,10 +115,29 @@ public sealed partial class PreviewViewModel : ObservableObject
 
     private static BitmapImage LoadBitmap(Stream stream)
     {
+        // Delay pixel loading while inspecting the source dimensions. A width-only
+        // hint can enlarge narrow images into arbitrarily tall pixel buffers.
+        var decoder = BitmapDecoder.Create(
+            stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+        var frame = decoder.Frames[0];
+        var width = frame.PixelWidth;
+        var height = frame.PixelHeight;
+        stream.Position = 0;
         var bitmap = new BitmapImage();
         bitmap.BeginInit();
         bitmap.CacheOption = BitmapCacheOption.OnLoad;
-        bitmap.DecodePixelWidth = 1400;
+        if (width > MaximumPreviewWidth || height > MaximumPreviewHeight)
+        {
+            if (width / (double)MaximumPreviewWidth >= height / (double)MaximumPreviewHeight)
+            {
+                bitmap.DecodePixelWidth = MaximumPreviewWidth;
+            }
+            else
+            {
+                bitmap.DecodePixelHeight = MaximumPreviewHeight;
+            }
+        }
+
         bitmap.StreamSource = stream;
         bitmap.EndInit();
         bitmap.Freeze();

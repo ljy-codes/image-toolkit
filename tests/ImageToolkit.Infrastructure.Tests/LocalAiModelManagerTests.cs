@@ -27,11 +27,99 @@ public sealed class LocalAiModelManagerTests : IDisposable
         cancellation.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => removal);
-        Assert.True((await manager.GetStatusAsync(manifest.ModelId, CancellationToken.None)).IsInstalled);
         lease.Dispose();
+        Assert.True((await manager.GetStatusAsync(manifest.ModelId, CancellationToken.None)).IsInstalled);
         await manager.RemoveModelAsync(manifest.ModelId, CancellationToken.None)
             .WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False((await manager.GetStatusAsync(manifest.ModelId, CancellationToken.None)).IsInstalled);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Status_and_path_queries_wait_for_usage_and_can_be_cancelled(bool queryPath)
+    {
+        byte[] bytes = [1, 2, 3];
+        var manifest = CreateManifest(bytes, Convert.ToHexString(SHA256.HashData(bytes)));
+        var manager = CreateManager(bytes, manifest);
+        await manager.InstallModelAsync(manifest.ModelId, null, CancellationToken.None);
+        using var lease = await AcquireUsageAsync(manager);
+        using var cancellation = new CancellationTokenSource();
+        Task query = queryPath
+            ? manager.GetModelPathAsync(manifest.ModelId, cancellation.Token)
+            : manager.GetStatusAsync(manifest.ModelId, cancellation.Token);
+
+        try
+        {
+            Assert.False(query.IsCompleted);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => query);
+        }
+        finally
+        {
+            lease.Dispose();
+        }
+
+        Assert.True((await manager.GetStatusAsync(manifest.ModelId, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5))).IsInstalled);
+    }
+
+    [Fact]
+    public async Task Managers_for_the_same_directory_share_the_usage_gate()
+    {
+        byte[] bytes = [1, 2, 3];
+        var manifest = CreateManifest(bytes, Convert.ToHexString(SHA256.HashData(bytes)));
+        var manager = CreateManager(bytes, manifest);
+        var otherManager = CreateManager(bytes, manifest);
+        await manager.InstallModelAsync(manifest.ModelId, null, CancellationToken.None);
+        using var lease = await AcquireUsageAsync(manager);
+        using var cancellation = new CancellationTokenSource();
+        var removal = otherManager.RemoveModelAsync(manifest.ModelId, cancellation.Token);
+
+        try
+        {
+            Assert.False(removal.IsCompleted);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => removal);
+        }
+        finally
+        {
+            lease.Dispose();
+        }
+
+        Assert.True((await manager.GetStatusAsync(manifest.ModelId, CancellationToken.None)).IsInstalled);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Install_and_import_wait_for_usage_and_cancel_without_replacing_model(bool import)
+    {
+        byte[] bytes = [1, 2, 3];
+        var manifest = CreateManifest(bytes, Convert.ToHexString(SHA256.HashData(bytes)));
+        var manager = CreateManager(bytes, manifest);
+        await manager.InstallModelAsync(manifest.ModelId, null, CancellationToken.None);
+        var path = await manager.GetModelPathAsync(manifest.ModelId, CancellationToken.None);
+        using var lease = await AcquireUsageAsync(manager);
+        using var cancellation = new CancellationTokenSource();
+        var installation = import
+            ? manager.ImportLocalModelAsync(manifest.ModelId, path, null, cancellation.Token)
+            : manager.InstallModelAsync(manifest.ModelId, null, cancellation.Token);
+
+        try
+        {
+            Assert.False(installation.IsCompleted);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => installation);
+        }
+        finally
+        {
+            lease.Dispose();
+        }
+
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
+        await manager.InstallModelAsync(manifest.ModelId, null, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     [Fact]
@@ -294,6 +382,12 @@ public sealed class LocalAiModelManagerTests : IDisposable
             new HttpClient(new StaticContentHandler(bytes)),
             _directory,
             [manifest]);
+
+    private static Task<IDisposable> AcquireUsageAsync(LocalAiModelManager manager) =>
+        (Task<IDisposable>)typeof(LocalAiModelManager).GetMethod(
+            "AcquireUsageAsync",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(manager, [CancellationToken.None])!;
 
     private static AiModelManifest CreateManifest(byte[] bytes, string sha256) =>
         new(

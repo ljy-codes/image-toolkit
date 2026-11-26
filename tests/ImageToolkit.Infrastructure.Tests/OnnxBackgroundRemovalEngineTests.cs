@@ -1,12 +1,220 @@
 using System.Reflection;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using ImageMagick;
+using ImageToolkit.Domain.Enums;
 using ImageToolkit.Infrastructure.AI;
 using Microsoft.ML.OnnxRuntime.Tensors;
+using Xunit.Abstractions;
 
 namespace ImageToolkit.Infrastructure.Tests;
 
-public sealed class OnnxBackgroundRemovalEngineTests
+public sealed class OnnxBackgroundRemovalEngineTests(ITestOutputHelper testOutput)
 {
+    [Fact]
+    public void Input_tensor_does_not_allocate_an_rgb_array_for_every_row()
+    {
+        const int width = 128;
+        const int height = 1024;
+        using var image = new MagickImage(MagickColors.Red, width, height);
+        using var input = new MemoryStream(image.ToByteArray(MagickFormat.Png));
+        var method = typeof(OnnxBackgroundRemovalEngine).GetMethod(
+            "CreateInputTensor", BindingFlags.NonPublic | BindingFlags.Static)!;
+        method.Invoke(null, [input, width, height, CancellationToken.None]);
+        input.Position = 0;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+
+        var tensor = Assert.IsType<DenseTensor<float>>(
+            method.Invoke(null, [input, width, height, CancellationToken.None]));
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        var tensorBytes = (long)width * height * 3 * sizeof(float);
+        testOutput.WriteLine($"Managed allocation: {allocated} bytes; tensor: {tensorBytes} bytes.");
+        Assert.True(allocated < tensorBytes + 128 * 1024,
+            $"Expected tensor plus bounded overhead; allocated {allocated}, tensor {tensorBytes} bytes.");
+        Assert.Equal((1 - 0.485f) / 0.229f, tensor[0, 0, 1023, 127], 4);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Same_size_and_timestamp_replacement_invalidates_the_session(bool samePathImport)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "ImageToolkitTests", Guid.NewGuid().ToString("N"));
+        var originalBytes = CreateConstantAlphaModel(0.25f);
+        var replacementBytes = CreateConstantAlphaModel(0.25f);
+        Assert.Equal(originalBytes.Length, replacementBytes.Length);
+        var manifest = CreateManifest(originalBytes);
+        using var httpClient = new HttpClient(new ModelContentHandler(originalBytes));
+        var manager = new LocalAiModelManager(httpClient, directory, [manifest]);
+        using var engine = new OnnxBackgroundRemovalEngine(manager);
+        try
+        {
+            await manager.InstallModelAsync(manifest.ModelId, null, CancellationToken.None);
+            var path = await manager.GetModelPathAsync(manifest.ModelId, CancellationToken.None);
+            var timestamp = File.GetLastWriteTimeUtc(path);
+            Assert.Equal(64, await RunTinyImageAsync(engine));
+            var oldSession = GetCachedSession(engine);
+            Assert.Equal(64, await RunTinyImageAsync(engine));
+            Assert.Same(oldSession, GetCachedSession(engine));
+
+            if (samePathImport)
+            {
+                await manager.ImportLocalModelAsync(manifest.ModelId, path, null, CancellationToken.None);
+            }
+            else
+            {
+                using var replacementClient = new HttpClient(new ModelContentHandler(replacementBytes));
+                var replacementManager = new LocalAiModelManager(
+                    replacementClient, directory, [CreateManifest(replacementBytes)]);
+                await replacementManager.InstallModelAsync(manifest.ModelId, null, CancellationToken.None);
+            }
+
+            File.SetLastWriteTimeUtc(path, timestamp);
+            Assert.Equal(64, await RunTinyImageAsync(engine));
+            Assert.NotSame(oldSession, GetCachedSession(engine));
+            await manager.RemoveModelAsync(manifest.ModelId, CancellationToken.None)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Null(GetCachedSession(engine));
+        }
+        finally
+        {
+            engine.Dispose();
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Model_mutation_waits_for_inference_and_cancelled_queued_inference_releases_no_lease(bool remove)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "ImageToolkitTests", Guid.NewGuid().ToString("N"));
+        var bytes = CreateConstantAlphaModel(0.25f);
+        var manifest = CreateManifest(bytes);
+        using var httpClient = new HttpClient(new ModelContentHandler(bytes));
+        var manager = new LocalAiModelManager(httpClient, directory, [manifest]);
+        using var engine = new OnnxBackgroundRemovalEngine(manager);
+        using var source = new MagickImage(MagickColors.Red, 3, 2);
+        using var input = new MemoryStream(source.ToByteArray(MagickFormat.Png));
+        using var output = new PausedFlushStream();
+        try
+        {
+            await manager.InstallModelAsync(manifest.ModelId, null, CancellationToken.None);
+            var inference = engine.RemoveBackgroundAsync(input, output,
+                BackgroundRemovalMode.Automatic, CancellationToken.None);
+            await output.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            using var cancellation = new CancellationTokenSource();
+            using var queuedInput = new MemoryStream(input.ToArray());
+            using var queuedOutput = new MemoryStream();
+            var queuedInference = engine.RemoveBackgroundAsync(queuedInput, queuedOutput,
+                BackgroundRemovalMode.Automatic, cancellation.Token);
+            var mutation = remove
+                ? manager.RemoveModelAsync(manifest.ModelId, CancellationToken.None)
+                : manager.InstallModelAsync(manifest.ModelId, null, CancellationToken.None);
+            try
+            {
+                Assert.False(queuedInference.IsCompleted);
+                Assert.False(mutation.IsCompleted);
+                cancellation.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queuedInference);
+                Assert.False(mutation.IsCompleted);
+                Assert.NotNull(GetCachedSession(engine));
+            }
+            finally
+            {
+                output.Continue.TrySetResult();
+            }
+
+            await inference.WaitAsync(TimeSpan.FromSeconds(5));
+            await mutation.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Null(GetCachedSession(engine));
+            Assert.Equal(!remove,
+                (await manager.GetStatusAsync(manifest.ModelId, CancellationToken.None)).IsInstalled);
+            if (!remove) Assert.Equal(64, await RunTinyImageAsync(engine));
+        }
+        finally
+        {
+            output.Continue.TrySetResult();
+            engine.Dispose();
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact]
+    public async Task Cancelled_active_inference_releases_usage_and_inference_gates()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "ImageToolkitTests", Guid.NewGuid().ToString("N"));
+        var bytes = CreateConstantAlphaModel(0.25f);
+        var manifest = CreateManifest(bytes);
+        using var httpClient = new HttpClient(new ModelContentHandler(bytes));
+        var manager = new LocalAiModelManager(httpClient, directory, [manifest]);
+        using var engine = new OnnxBackgroundRemovalEngine(manager);
+        using var source = new MagickImage(MagickColors.Red, 3, 2);
+        using var input = new MemoryStream(source.ToByteArray(MagickFormat.Png));
+        using var output = new PausedFlushStream();
+        using var cancellation = new CancellationTokenSource();
+        try
+        {
+            await manager.InstallModelAsync(manifest.ModelId, null, CancellationToken.None);
+            var inference = engine.RemoveBackgroundAsync(input, output,
+                BackgroundRemovalMode.Automatic, cancellation.Token);
+            await output.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => inference);
+            await manager.InstallModelAsync(manifest.ModelId, null, CancellationToken.None)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(64, await RunTinyImageAsync(engine));
+        }
+        finally
+        {
+            output.Continue.TrySetResult();
+            engine.Dispose();
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(ColorSpace.Gray)]
+    [InlineData(ColorSpace.CMYK)]
+    [InlineData(ColorSpace.sRGB)]
+    public void Input_tensor_preserves_resize_alpha_compositing_and_color_conversion(ColorSpace colorSpace)
+    {
+        byte[] rgba =
+        [
+            10, 20, 30, 0, 40, 50, 60, 128, 70, 80, 90, 255,
+            110, 120, 130, 255, 140, 150, 160, 128, 170, 180, 190, 0
+        ];
+        using var original = new MagickImage(rgba,
+            new PixelReadSettings(3, 2, StorageType.Char, PixelMapping.RGBA));
+        original.ColorSpace = colorSpace;
+        using var input = new MemoryStream(original.ToByteArray(MagickFormat.Miff));
+        using var reference = new MagickImage(input);
+        reference.Resize(new MagickGeometry(5, 4) { IgnoreAspectRatio = true });
+        reference.BackgroundColor = MagickColors.White;
+        reference.Alpha(AlphaOption.Remove);
+        reference.ColorSpace = ColorSpace.sRGB;
+        using var pixels = reference.GetPixels();
+        var expected = pixels.ToByteArray(PixelMapping.RGB)!;
+        input.Position = 0;
+
+        var tensor = Assert.IsType<DenseTensor<float>>(
+            typeof(OnnxBackgroundRemovalEngine).GetMethod(
+                "CreateInputTensor", BindingFlags.NonPublic | BindingFlags.Static)!
+                .Invoke(null, [input, 5, 4, CancellationToken.None]));
+
+        for (var index = 0; index < 20; index++)
+        {
+            Assert.Equal((expected[index * 3] / 255f - 0.485f) / 0.229f,
+                tensor.Buffer.Span[index], 5);
+            Assert.Equal((expected[index * 3 + 1] / 255f - 0.456f) / 0.224f,
+                tensor.Buffer.Span[20 + index], 5);
+            Assert.Equal((expected[index * 3 + 2] / 255f - 0.406f) / 0.225f,
+                tensor.Buffer.Span[40 + index], 5);
+        }
+    }
+
     [Fact]
     public void Cpu_session_options_disable_large_memory_reservations()
     {
@@ -223,10 +431,11 @@ public sealed class OnnxBackgroundRemovalEngineTests
     public void Input_tensor_resize_keeps_original_image_and_rgb_normalization()
     {
         using var image = new MagickImage(MagickColors.Red, 8, 4);
+        using var input = new MemoryStream(image.ToByteArray(MagickFormat.Png));
         var tensor = Assert.IsType<DenseTensor<float>>(
             typeof(OnnxBackgroundRemovalEngine).GetMethod(
                 "CreateInputTensor", BindingFlags.NonPublic | BindingFlags.Static)!
-                .Invoke(null, [image, 2, 1, CancellationToken.None]));
+                .Invoke(null, [input, 2, 1, CancellationToken.None]));
         Assert.Equal(8u, image.Width);
         Assert.Equal(4u, image.Height);
         Assert.Equal((1 - 0.485f) / 0.229f, tensor[0, 0, 0, 0], 4);
@@ -349,4 +558,88 @@ public sealed class OnnxBackgroundRemovalEngineTests
         image.GetPixels().ToByteArray(PixelMapping.RGBA)!
             .Where((_, index) => index % 4 == 3)
             .ToArray();
+
+    private static object? GetCachedSession(OnnxBackgroundRemovalEngine engine) =>
+        typeof(OnnxBackgroundRemovalEngine).GetField("_session",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(engine);
+
+    private static async Task<byte> RunTinyImageAsync(OnnxBackgroundRemovalEngine engine)
+    {
+        using var source = new MagickImage(new MagickColor(10, 20, 30, 128), 3, 2);
+        using var input = new MemoryStream(source.ToByteArray(MagickFormat.Png));
+        using var output = new MemoryStream();
+        await engine.RemoveBackgroundAsync(input, output, BackgroundRemovalMode.Automatic, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(input.CanRead);
+        Assert.True(output.CanWrite);
+        output.Position = 0;
+        using var result = new MagickImage(output);
+        Assert.Equal(3u, result.Width);
+        Assert.Equal(2u, result.Height);
+        var rgba = result.GetPixels().ToByteArray(PixelMapping.RGBA)!;
+        Assert.Equal(new byte[] { 10, 20, 30 }, rgba[..3]);
+        return rgba[3];
+    }
+
+    private static AiModelManifest CreateManifest(byte[] bytes) =>
+        new(AiModelManifest.HrMattingModelId, "Synthetic constant alpha", new Uri("https://example.invalid/tiny.onnx"),
+            "tiny.onnx", bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)), "test", 2, 2);
+
+    // Minimal ONNX protobuf: one Constant node, float input [1,3,2,2], alpha [1,1,2,2].
+    // The entire generated fixture is a few hundred bytes; no production model is accessed.
+    private static byte[] CreateConstantAlphaModel(float alpha)
+    {
+        static byte[] Varint(ulong value)
+        {
+            var bytes = new List<byte>();
+            do
+            {
+                bytes.Add((byte)((value & 127) | (value >= 128 ? 128UL : 0UL)));
+                value >>= 7;
+            } while (value != 0);
+            return bytes.ToArray();
+        }
+        static byte[] Number(int field, ulong value) =>
+            [.. Varint((ulong)(field << 3)), .. Varint(value)];
+        static byte[] Data(int field, byte[] value) =>
+            [.. Varint((ulong)((field << 3) | 2)), .. Varint((ulong)value.Length), .. value];
+        static byte[] Text(int field, string value) => Data(field, Encoding.UTF8.GetBytes(value));
+        static byte[] ValueInfo(string name, int channels) =>
+            [.. Text(1, name), .. Data(2, Data(1,
+                [.. Number(1, 1), .. Data(2,
+                    [.. Data(1, Number(1, 1)), .. Data(1, Number(1, (ulong)channels)),
+                     .. Data(1, Number(1, 2)), .. Data(1, Number(1, 2))])]))];
+        byte[] tensor =
+        [
+            .. Number(1, 1), .. Number(1, 1), .. Number(1, 2), .. Number(1, 2),
+            .. Number(2, 1), .. Data(9, Enumerable.Range(0, 4).SelectMany(_ => BitConverter.GetBytes(alpha)).ToArray())
+        ];
+        byte[] attribute = [.. Text(1, "value"), .. Data(5, tensor), .. Number(20, 4)];
+        byte[] node = [.. Text(2, "alpha"), .. Text(4, "Constant"), .. Data(5, attribute)];
+        byte[] graph =
+        [
+            .. Data(1, node), .. Text(2, "tiny-constant-alpha"),
+            .. Data(11, ValueInfo("input", 3)), .. Data(12, ValueInfo("alpha", 1))
+        ];
+        return [.. Number(1, 8), .. Data(7, graph), .. Data(8, Number(2, 13))];
+    }
+
+    private sealed class ModelContentHandler(byte[] content) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(content) });
+    }
+
+    private sealed class PausedFlushStream : MemoryStream
+    {
+        internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Continue { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async Task FlushAsync(CancellationToken cancellationToken)
+        {
+            Entered.TrySetResult();
+            await Continue.Task.WaitAsync(cancellationToken);
+        }
+    }
 }
