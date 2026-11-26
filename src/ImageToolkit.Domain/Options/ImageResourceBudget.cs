@@ -10,6 +10,10 @@ public sealed record ImageResourceBudget(
     long MagickMaxMemoryRequestBytes,
     long MagickDiskBytes)
 {
+    public int MagickThreads { get; init; } = 2;
+    public int MagickListLength { get; init; } = 64;
+    public long MagickMaxProfileBytes { get; init; } = 16L * 1024 * 1024;
+
     public static ImageResourceBudget Default { get; } = new(
         MaxWidth: 12_000,
         MaxHeight: 12_000,

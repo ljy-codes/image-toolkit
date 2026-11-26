@@ -14,6 +14,7 @@ public sealed class MagickCompressionEncoder
         ImageResourceBudget? budget = null)
     {
         _budget = budget ?? ImageResourceBudget.Default;
+        ImageResourceBudgetConfigurator.EnsureInitialized(_budget);
     }
 
     public async Task<EncodedImageData> EncodeAsync(
@@ -24,17 +25,14 @@ public sealed class MagickCompressionEncoder
     {
         ArgumentNullException.ThrowIfNull(transformed);
         ArgumentNullException.ThrowIfNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (!request.Compression.Enabled)
         {
-            var bytes = EncodeBytes(transformed, format, 92, false);
-            return new EncodedImageData(
-                bytes,
-                CurrentSize(transformed),
+            return EncodeFinal(
+                transformed, format,
                 format is OutputImageFormat.Jpeg or OutputImageFormat.Webp ? 92 : null,
-                true,
-                false,
-                false);
+                false, false, null, cancellationToken);
         }
 
         return format switch
@@ -52,7 +50,8 @@ public sealed class MagickCompressionEncoder
                 request,
                 cancellationToken).ConfigureAwait(false),
             OutputImageFormat.Png => EncodePng(transformed, request, cancellationToken),
-            _ => EncodeDirect(transformed, format, request)
+            _ => EncodeFinal(transformed, format, null, false, false,
+                request.Compression.TargetBytes, cancellationToken)
         };
     }
 
@@ -63,6 +62,7 @@ public sealed class MagickCompressionEncoder
         ProcessingRequest request,
         CancellationToken cancellationToken)
     {
+        using var probeStream = TemporaryImageStream.Create();
         var originalSize = CurrentSize(transformed);
         var decision = await SearchAsync(transformed, format, minimumQuality)
             .ConfigureAwait(false);
@@ -97,14 +97,11 @@ public sealed class MagickCompressionEncoder
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var bytes = EncodeBytes(selected ?? transformed, format, decision.Quality, false);
-            return new EncodedImageData(
-                bytes,
-                finalSize,
-                decision.Quality,
-                decision.ReachedTarget,
-                usedAutomaticResize,
-                false);
+            return decision.ReachedTarget
+                ? EncodeFinal(selected ?? transformed, format, decision.Quality,
+                    false, usedAutomaticResize, request.Compression.TargetBytes, cancellationToken)
+                : new EncodedImageData(null, decision.SizeBytes, finalSize,
+                    decision.Quality, false, usedAutomaticResize, false);
         }
         finally
         {
@@ -135,7 +132,8 @@ public sealed class MagickCompressionEncoder
                                 probeImage,
                                 outputFormat,
                                 null,
-                                false));
+                                false,
+                                probeStream));
                     },
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -148,8 +146,9 @@ public sealed class MagickCompressionEncoder
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        using var probeStream = TemporaryImageStream.Create();
         var originalSize = CurrentSize(transformed);
-        var best = ProbePngCandidate(transformed, request, cancellationToken);
+        var best = ProbePngCandidate(transformed, request, probeStream, cancellationToken);
         var finalSize = originalSize;
         MagickImage? selected = null;
         try
@@ -164,7 +163,7 @@ public sealed class MagickCompressionEncoder
                     selected?.Dispose();
                     selected = (MagickImage)transformed.CloneAndMutate(
                         clone => clone.Resize((uint)candidate.Width, (uint)candidate.Height));
-                    best = ProbePngCandidate(selected, request, cancellationToken);
+                    best = ProbePngCandidate(selected, request, probeStream, cancellationToken);
                     finalSize = candidate;
                     if (best.ReachedTarget)
                     {
@@ -173,9 +172,11 @@ public sealed class MagickCompressionEncoder
                 }
 
             cancellationToken.ThrowIfCancellationRequested();
-            return new EncodedImageData(
-                EncodeBytes(selected ?? transformed, OutputImageFormat.Png, null, best.Quantized),
-                finalSize, null, best.ReachedTarget, selected is not null, best.Quantized);
+            return best.ReachedTarget
+                ? EncodeFinal(selected ?? transformed, OutputImageFormat.Png, null,
+                    best.Quantized, selected is not null, request.Compression.TargetBytes, cancellationToken)
+                : new EncodedImageData(null, best.Length, finalSize, null,
+                    false, selected is not null, best.Quantized);
         }
         finally
         {
@@ -183,77 +184,68 @@ public sealed class MagickCompressionEncoder
         }
     }
 
-    private static (bool ReachedTarget, bool Quantized) ProbePngCandidate(
+    private static (bool ReachedTarget, bool Quantized, long Length) ProbePngCandidate(
         MagickImage image,
         ProcessingRequest request,
+        Stream probeStream,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var probeImage = new MagickImage(image);
-        var lossless = CountEncodedBytes(probeImage, OutputImageFormat.Png, null, false);
+        var lossless = CountEncodedBytes(probeImage, OutputImageFormat.Png, null, false, probeStream);
         if (lossless <= request.Compression.TargetBytes)
         {
-            return (true, false);
+            return (true, false, lossless);
         }
 
         if (!request.Compression.AllowPngQuantization)
         {
-            return (false, false);
+            return (false, false, lossless);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var quantized = CountEncodedBytes(probeImage, OutputImageFormat.Png, null, true);
-        return (Math.Min(quantized, lossless) <= request.Compression.TargetBytes, quantized < lossless);
+        var quantized = CountEncodedBytes(probeImage, OutputImageFormat.Png, null, true, probeStream);
+        var length = Math.Min(quantized, lossless);
+        return (length <= request.Compression.TargetBytes, quantized < lossless, length);
     }
 
-    private static EncodedImageData EncodeDirect(
+    private static EncodedImageData EncodeFinal(
         MagickImage transformed,
         OutputImageFormat format,
-        ProcessingRequest request)
-    {
-        var bytes = EncodeBytes(transformed, format, null, false);
-        return new EncodedImageData(
-            bytes,
-            CurrentSize(transformed),
-            null,
-            bytes.LongLength <= request.Compression.TargetBytes,
-            false,
-            false);
-    }
-
-    private static byte[] EncodeBytes(
-        MagickImage source,
-        OutputImageFormat format,
         int? quality,
-        bool quantizePng)
+        bool quantizePng,
+        bool usedAutomaticResize,
+        long? targetBytes,
+        CancellationToken cancellationToken)
     {
-        using var image = new MagickImage(source);
-        image.Format = ToMagickFormat(format);
-
-        if (quality is not null)
+        cancellationToken.ThrowIfCancellationRequested();
+        var stream = TemporaryImageStream.Create();
+        try
         {
-            image.Quality = (uint)quality.Value;
-        }
-
-        if (format == OutputImageFormat.Png && quantizePng)
-        {
-            image.Quantize(new QuantizeSettings
+            var length = CountEncodedBytes(transformed, format, quality, quantizePng, stream);
+            cancellationToken.ThrowIfCancellationRequested();
+            var reachedTarget = targetBytes is null || length <= targetBytes;
+            if (!reachedTarget)
             {
-                Colors = 256,
-                DitherMethod = DitherMethod.Riemersma
-            });
-        }
+                stream.Dispose();
+            }
 
-        using var stream = new MemoryStream();
-        image.Write(stream);
-        return stream.ToArray();
+            return new EncodedImageData(reachedTarget ? stream : null, length,
+                CurrentSize(transformed), quality, reachedTarget, usedAutomaticResize, quantizePng);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
     }
 
     private static long CountEncodedBytes(
         MagickImage source,
         OutputImageFormat format,
         int? quality,
-        bool quantizePng)
+        bool quantizePng,
+        Stream stream)
     {
         // The caller owns a single search clone. Reusing it avoids a full
         // copy-on-write image cache for every quality probe.
@@ -273,7 +265,8 @@ public sealed class MagickCompressionEncoder
             });
         }
 
-        using var stream = TemporaryImageStream.Create();
+        stream.SetLength(0);
+        stream.Position = 0;
         source.Write(stream);
         return stream.Length;
     }
@@ -292,11 +285,3 @@ public sealed class MagickCompressionEncoder
     private static PixelSize CurrentSize(MagickImage image) =>
         new((int)image.Width, (int)image.Height);
 }
-
-public sealed record EncodedImageData(
-    byte[] Bytes,
-    PixelSize FinalSize,
-    int? Quality,
-    bool ReachedTarget,
-    bool UsedAutomaticResize,
-    bool UsedPngQuantization);

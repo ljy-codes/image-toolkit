@@ -42,6 +42,7 @@ public sealed class MagickImageMetadataReader : IImageMetadataReader
     internal static (PixelSize Size, bool HasAlpha) ReadHeader(
         string path, ImageResourceBudget budget, string operation)
     {
+        ImageResourceBudgetConfigurator.EnsureInitialized(budget);
         using var image = new MagickImage();
         image.Ping(path);
         var rotated = image.Orientation is

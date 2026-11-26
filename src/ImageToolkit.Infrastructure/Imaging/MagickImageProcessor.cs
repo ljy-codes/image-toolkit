@@ -68,7 +68,7 @@ public sealed class MagickImageProcessor : IImageProcessor
             ResolveTransparency(image, format, request.Background);
             _metadata.ApplyOutputMetadata(image, request.Metadata);
             stageStarted = Stopwatch.GetTimestamp();
-            var encoded = await _encoder.EncodeAsync(
+            using var encoded = await _encoder.EncodeAsync(
                 image,
                 format,
                 request,
@@ -81,12 +81,12 @@ public sealed class MagickImageProcessor : IImageProcessor
             if (!encoded.ReachedTarget)
             {
                 var targetText = FormatFileSize(request.Compression.TargetBytes);
-                var bestText = FormatFileSize(encoded.Bytes.LongLength);
+                var bestText = FormatFileSize(encoded.Length);
                 var message =
                     $"未达到目标大小。目标为 {targetText}，最低可达 {bestText}。本次未生成输出文件，原图保持不变。";
                 return ImageProcessingResult.Unmet(
                     sourcePath,
-                    encoded.Bytes.LongLength,
+                    encoded.Length,
                     encoded.FinalSize,
                     message,
                     new ProcessingDiagnostic(
@@ -94,7 +94,7 @@ public sealed class MagickImageProcessor : IImageProcessor
                         message,
                         "编码搜索已达到当前允许的画质、尺寸或格式下限。",
                         request.Compression.TargetBytes,
-                        encoded.Bytes.LongLength,
+                        encoded.Length,
                         BuildCompressionSuggestions(format, request)),
                     encoded.Quality,
                     encoded.UsedAutomaticResize,
@@ -102,8 +102,9 @@ public sealed class MagickImageProcessor : IImageProcessor
             }
 
             Func<Stream, Task> write = stream =>
-                stream.WriteAsync(encoded.Bytes, cancellationToken).AsTask();
-            Func<string, Task<bool>> validate = ValidateOutputAsync;
+                encoded.CopyToAsync(stream, cancellationToken);
+            Func<string, Task<bool>> validate = path =>
+                ValidateOutputAsync(path, encoded, format, cancellationToken);
 
             if (request.Output.Mode == OutputMode.OverwriteOriginal)
             {
@@ -125,7 +126,7 @@ public sealed class MagickImageProcessor : IImageProcessor
             return ImageProcessingResult.Completed(
                 sourcePath,
                 outputPath,
-                encoded.Bytes.LongLength,
+                encoded.Length,
                 encoded.FinalSize,
                 encoded.Quality,
                 encoded.UsedAutomaticResize,
@@ -151,6 +152,10 @@ public sealed class MagickImageProcessor : IImageProcessor
         using var input = TemporaryImageStream.Create();
         image.Format = MagickFormat.Png;
         image.Write(input);
+        // The engine can wait for its session lease. Do not hold source pixels
+        // while it waits or decodes the already serialized input.
+        image.Dispose();
+        cancellationToken.ThrowIfCancellationRequested();
         input.Position = 0;
         using var output = TemporaryImageStream.Create();
         try
@@ -267,6 +272,8 @@ public sealed class MagickImageProcessor : IImageProcessor
                 options.CropAnchor);
             (budget ?? ImageResourceBudget.Default).ValidateDimensions(
                 crop.Width, crop.Height, "裁切");
+            // Crop coordinates refer to the oriented pixels, not an EXIF transform's virtual page.
+            image.ResetPage();
             image.Crop(new MagickGeometry(
                 crop.X,
                 crop.Y,
@@ -348,9 +355,15 @@ public sealed class MagickImageProcessor : IImageProcessor
             _ => throw new NotSupportedException("不支持所选输出格式。")
         };
 
-    private static Task<bool> ValidateOutputAsync(string path)
+    private static Task<bool> ValidateOutputAsync(
+        string path,
+        EncodedImageData expected,
+        OutputImageFormat format,
+        CancellationToken cancellationToken)
     {
-        if (!File.Exists(path) || new FileInfo(path).Length == 0)
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!File.Exists(path) || new FileInfo(path).Length != expected.Length ||
+            expected.Length == 0)
         {
             return Task.FromResult(false);
         }
@@ -358,7 +371,20 @@ public sealed class MagickImageProcessor : IImageProcessor
         try
         {
             using var image = new MagickImage(path);
-            return Task.FromResult(image.Width > 0 && image.Height > 0);
+            cancellationToken.ThrowIfCancellationRequested();
+            var expectedFormat = format switch
+            {
+                OutputImageFormat.Jpeg => MagickFormat.Jpeg,
+                OutputImageFormat.Png => MagickFormat.Png,
+                OutputImageFormat.Webp => MagickFormat.WebP,
+                OutputImageFormat.Bmp => MagickFormat.Bmp,
+                OutputImageFormat.Tiff => MagickFormat.Tiff,
+                _ => MagickFormat.Unknown
+            };
+            return Task.FromResult(
+                image.Width == expected.FinalSize.Width &&
+                image.Height == expected.FinalSize.Height &&
+                image.Format == expectedFormat);
         }
         catch (MagickException)
         {

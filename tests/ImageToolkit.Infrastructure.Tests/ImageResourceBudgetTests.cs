@@ -1,10 +1,21 @@
 using ImageToolkit.Domain.Options;
 using ImageToolkit.Infrastructure.Imaging;
+using ImageMagick.Factories;
 
 namespace ImageToolkit.Infrastructure.Tests;
 
 public sealed class ImageResourceBudgetTests
 {
+    [Fact]
+    public void Native_limits_bound_threads_image_lists_and_profile_sizes()
+    {
+        ImageResourceBudgetConfigurator.Apply(ImageResourceBudget.Default);
+        var limits = new MagickFactory().ResourceLimits;
+        Assert.InRange(limits.Thread, 1UL, 2UL);
+        Assert.InRange(limits.ListLength, 2UL, 64UL);
+        Assert.InRange(limits.MaxProfileSize, 1UL, 16UL * 1024 * 1024);
+    }
+
     [Fact]
     public void Accepts_dimensions_inside_budget()
     {

@@ -14,6 +14,111 @@ public sealed class MagickImageProcessorTests : IDisposable
     private readonly string _directory =
         Path.Combine(Path.GetTempPath(), "ImageToolkitTests", Guid.NewGuid().ToString("N"));
 
+    [Theory]
+    [InlineData(OrientationType.LeftTop)]
+    [InlineData(OrientationType.RightTop)]
+    [InlineData(OrientationType.RightBottom)]
+    [InlineData(OrientationType.LeftBottom)]
+    public async Task Crop_uses_oriented_pixels_independently_of_the_virtual_page(OrientationType orientation)
+    {
+        var source = TestImages.CreateJpeg(_directory, width: 1583, height: 793, orientation: orientation);
+        var output = ReserveOutput("oriented-crop.png");
+        var request = ProcessingRequest.Default with
+        {
+            AspectRatio = ProcessingRequest.Default.AspectRatio with
+            {
+                Mode = AspectRatioMode.Crop, RatioWidth = 3, RatioHeight = 2, CropAnchor = CropAnchor.Left
+            },
+            Compression = ProcessingRequest.Default.Compression with { Enabled = false },
+            Resize = ProcessingRequest.Default.Resize with { Enabled = false },
+            Output = ProcessingRequest.Default.Output with { Format = OutputImageFormat.Png }
+        };
+
+        var result = await CreateProcessor().ProcessAsync(source, output, request, CancellationToken.None);
+        using var decoded = new MagickImage(output);
+        Assert.Equal(ImageProcessingStatus.Completed, result.Status);
+        Assert.Equal(793u, decoded.Width);
+        Assert.Equal(529u, decoded.Height);
+        Assert.Equal(new PixelSize(793, 529), result.FinalSize);
+    }
+
+    [Theory]
+    [InlineData(OutputImageFormat.Jpeg)]
+    [InlineData(OutputImageFormat.Png)]
+    [InlineData(OutputImageFormat.Webp)]
+    public async Task Truncated_encoded_formats_are_rejected(OutputImageFormat format)
+    {
+        var source = TestImages.CreateJpeg(_directory, width: 100, height: 80);
+        var writer = new AlterBeforeValidationWriter("truncate");
+        var request = ProcessingRequest.Default with
+        {
+            Compression = ProcessingRequest.Default.Compression with { Enabled = false },
+            Output = ProcessingRequest.Default.Output with { Format = format }
+        };
+        await new MagickImageProcessor(writer).ProcessAsync(
+            source, ReserveOutput("truncated-output"), request, CancellationToken.None);
+        Assert.True(writer.ValidationRejected);
+    }
+
+    [Theory]
+    [InlineData("corrupt")]
+    [InlineData("dimensions")]
+    [InlineData("format")]
+    [InlineData("length")]
+    public async Task Output_validation_rejects_corruption_and_contract_mismatches(string mismatch)
+    {
+        var source = TestImages.CreateJpeg(_directory, width: 40, height: 30);
+        var writer = new AlterBeforeValidationWriter(mismatch);
+        var processor = new MagickImageProcessor(writer);
+        var request = ProcessingRequest.Default with
+        {
+            Compression = ProcessingRequest.Default.Compression with { Enabled = false },
+            Output = ProcessingRequest.Default.Output with { Format = OutputImageFormat.Bmp }
+        };
+
+        await processor.ProcessAsync(source, ReserveOutput("validation.bmp"), request, CancellationToken.None);
+
+        Assert.True(writer.ValidationRejected);
+    }
+
+    private sealed class AlterBeforeValidationWriter(string mismatch) : IAtomicFileWriter
+    {
+        public bool ValidationRejected { get; private set; }
+
+        public async Task WriteNewAsync(string targetPath, Func<Stream, Task> write,
+            Func<string, Task<bool>> validate, CancellationToken cancellationToken)
+        {
+            await using (var file = File.Create(targetPath))
+                await write(file);
+            var expectedLength = new FileInfo(targetPath).Length;
+            if (mismatch == "truncate")
+            {
+                using (var truncated = new FileStream(targetPath, FileMode.Open, FileAccess.Write))
+                    truncated.SetLength(expectedLength / 2);
+                ValidationRejected = !await validate(targetPath);
+                File.Delete(targetPath);
+                return;
+            }
+            using (var file = new FileStream(targetPath, FileMode.Truncate))
+            {
+                if (mismatch != "corrupt")
+                {
+                    using var replacement = new MagickImage(MagickColors.Red,
+                        mismatch == "dimensions" ? 1u : 40u, 30);
+                    replacement.Format = mismatch == "format" ? MagickFormat.Png : MagickFormat.Bmp;
+                    replacement.Write(file);
+                }
+                file.SetLength(mismatch == "length" ? expectedLength - 1 : expectedLength);
+            }
+            ValidationRejected = !await validate(targetPath);
+            File.Delete(targetPath);
+        }
+
+        public Task ReplaceAsync(string targetPath, Func<Stream, Task> write,
+            Func<string, Task<bool>> validate, CancellationToken cancellationToken) =>
+            WriteNewAsync(targetPath, write, validate, cancellationToken);
+    }
+
     [Fact]
     public async Task Cancellation_reaches_the_encoded_output_write()
     {
@@ -497,7 +602,7 @@ public sealed class MagickImageProcessorTests : IDisposable
             }
         };
 
-        var result = await new MagickCompressionEncoder().EncodeAsync(
+        using var result = await new MagickCompressionEncoder().EncodeAsync(
             image,
             OutputImageFormat.Png,
             request,
@@ -520,7 +625,7 @@ public sealed class MagickImageProcessorTests : IDisposable
             }
         };
 
-        var result = await new MagickCompressionEncoder().EncodeAsync(
+        using var result = await new MagickCompressionEncoder().EncodeAsync(
             image,
             OutputImageFormat.Png,
             request,
