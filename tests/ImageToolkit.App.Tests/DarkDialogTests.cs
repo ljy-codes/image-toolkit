@@ -8,6 +8,7 @@ using ImageToolkit.App.Views;
 
 namespace ImageToolkit.App.Tests;
 
+[Collection(WpfRenderingCollection.Name)]
 public sealed class DarkDialogTests
 {
     [Fact]

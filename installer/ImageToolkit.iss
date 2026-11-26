@@ -20,7 +20,7 @@ AppId={{8A3B086E-61AF-4EAC-B3F8-E7CB35A0F11D}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-DefaultDirName={autopf}\ImageToolkit
+DefaultDirName={localappdata}\Programs\ImageToolkit
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir={#InstallerOutput}
@@ -303,7 +303,6 @@ var
   Attributes: LongWord;
   Entries, ErrorCode: Integer;
 begin
-  if UninstallSilent then exit;
   Directory := CleanupDirectory(Scope);
   if Directory = '' then exit;
   UserRoot := CleanupDirectory(cleanupAll);
@@ -388,7 +387,7 @@ begin
   Form := NewCleanupForm('苏影枢 · 卸载与数据保留', 510);
   try
     CleanupText(Form, '卸载程序，数据由你决定', 26, 38, True);
-    CleanupText(Form, '默认保留所有数据。勾选清理项将永久删除相应目录，不进入回收站、不可恢复。' +
+    CleanupText(Form, '默认清除全部应用数据。可取消勾选以保留数据；删除不进入回收站、不可恢复。' +
       '请先备份并关闭应用。两项互斥，“全部”覆盖助手清理范围。', 78, 54, False);
     AssistantCheck := TNewCheckBox.Create(Form);
     AssistantCheck.Parent := Form;
@@ -402,7 +401,7 @@ begin
     AllDataCheck.Parent := Form;
     AllDataCheck.SetBounds(ScaleX(28), ScaleY(258), ScaleX(564), ScaleY(26));
     AllDataCheck.Caption := '清除全部用户数据';
-    AllDataCheck.Checked := False;
+    AllDataCheck.Checked := True;
     AllDataCheck.OnClick := @CleanupSelectionChanged;
     CleanupText(Form, '删除当前用户 LocalAppData\ImageToolkit 内的全部数据：助手知识与记录、配置、方案、日志、' +
       '助手模型副本及抠图模型。不会沿配置中的路径删除外部原图或模型源文件。', 292, 68, False);
@@ -431,11 +430,29 @@ begin
   end;
 end;
 
+function HasPurgeUserDataFlag: Boolean;
+var
+  Index: Integer;
+begin
+  Result := False;
+  for Index := 1 to ParamCount do
+    if CompareText(ParamStr(Index), '/PURGEUSERDATA') = 0 then
+    begin
+      Result := True;
+      exit;
+    end;
+end;
+
 function InitializeUninstall: Boolean;
 begin
   SelectedCleanup := cleanupNone;
   Result := True;
-  if UninstallSilent then exit;
+  if UninstallSilent then
+  begin
+    { Only an explicit flag opts unattended uninstall into fixed-root cleanup. }
+    if HasPurgeUserDataFlag then SelectedCleanup := cleanupAll;
+    exit;
+  end;
   { Inno applies WizardStyle before this event. Its remaining built-in
     uninstall confirmation/result dialogs also inherit that dark style. }
   Result := ShowCleanupSelection;
@@ -445,7 +462,6 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Scope: TCleanupScope;
 begin
-  if UninstallSilent then exit;
   if (CurUninstallStep = usPostUninstall) and
      (SelectedCleanup <> cleanupNone) then
   begin

@@ -44,11 +44,11 @@ public sealed class InstallerScriptTests
     }
 
     [Fact]
-    public void Uninstaller_defaults_to_retention_and_explains_irreversible_scopes()
+    public void Uninstaller_defaults_to_clean_removal_and_explains_irreversible_scopes()
     {
         var selection = Section("function ShowCleanupSelection", "function InitializeUninstall");
         Assert.Contains("AssistantCheck.Checked := False;", selection);
-        Assert.Contains("AllDataCheck.Checked := False;", selection);
+        Assert.Contains("AllDataCheck.Checked := True;", selection);
         Assert.Contains("清除AI助手知识与记录", selection);
         Assert.Contains("清除全部用户数据", selection);
         Assert.Contains("不可恢复", selection);
@@ -83,18 +83,34 @@ public sealed class InstallerScriptTests
     }
 
     [Fact]
-    public void Silent_uninstall_cannot_select_or_execute_cleanup()
+    public void Silent_uninstall_only_cleans_with_explicit_purge_flag()
     {
         var initialize = Section("function InitializeUninstall", "procedure CurUninstallStepChanged");
         Assert.Contains("SelectedCleanup := cleanupNone;", initialize);
-        AssertBefore(initialize, "if UninstallSilent then", "ShowCleanupSelection");
+        Assert.Contains("HasPurgeUserDataFlag", initialize);
+        Assert.Contains("SelectedCleanup := cleanupAll", initialize);
         Assert.Contains("exit;", initialize);
 
         var cleanup = Section("procedure CurUninstallStepChanged", null);
-        AssertBefore(cleanup, "if UninstallSilent then", "DeleteSelectedUserData");
-        Assert.Contains("exit;", cleanup);
         Assert.Contains("(CurUninstallStep = usPostUninstall) and", cleanup);
         Assert.Contains("(SelectedCleanup <> cleanupNone)", cleanup);
+    }
+
+    [Fact]
+    public void Packaging_can_verify_install_start_processing_and_clean_uninstall()
+    {
+        var root = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var scriptPath = Path.Combine(root, "scripts", "verify-installation.ps1");
+        Assert.True(File.Exists(scriptPath));
+        var verify = File.ReadAllText(scriptPath);
+        Assert.Contains("ImageToolkit.App.exe", verify);
+        Assert.Contains("--verify-installation", verify);
+        Assert.Contains("/PURGEUSERDATA", verify);
+        Assert.Contains("Uninstall", verify);
+        Assert.Contains("KeepUserData", verify);
+        Assert.Contains("verify-installation.ps1", File.ReadAllText(
+            Path.Combine(root, "scripts", "package.ps1")));
     }
 
     [Fact]

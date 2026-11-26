@@ -36,10 +36,10 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="DownloadChipBorder" Property="BorderBrush" Value="{DynamicResource PrimaryBrush}" />
+                                <Setter TargetName="DownloadChipBorder" Property="BorderBrush" Value="{DynamicResource AssistantFocusBrush}" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="DownloadChipBorder" Property="BorderBrush" Value="{DynamicResource PrimaryBrush}" />
+                                <Setter TargetName="DownloadChipBorder" Property="BorderBrush" Value="{DynamicResource AssistantFocusBrush}" />
                                 <Setter TargetName="DownloadChipBorder" Property="BorderThickness" Value="2" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
@@ -62,7 +62,7 @@
             <Setter Property="FontFamily" Value="Segoe UI" />
             <Setter Property="FontSize" Value="16" />
             <Setter Property="FontWeight" Value="Bold" />
-            <Setter Property="Foreground" Value="#F1FBFF" />
+            <Setter Property="Foreground" Value="{DynamicResource AssistantTextBrush}" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -72,18 +72,21 @@
                             <Ellipse x:Name="Glow" Opacity="0.65" IsHitTestVisible="False">
                                 <Ellipse.Fill>
                                     <RadialGradientBrush>
-                                        <GradientStop Color="#003C8EC9" Offset="0.45" />
-                                        <GradientStop Color="#704ACAEF" Offset="0.78" />
-                                        <GradientStop Color="#003C8EC9" Offset="1" />
+                                        <GradientStop Color="{DynamicResource AssistantGlowFadeColor}" Offset="0.45" />
+                                        <GradientStop Color="{DynamicResource AssistantGlowColor}" Offset="0.78" />
+                                        <GradientStop Color="{DynamicResource AssistantGlowFadeColor}" Offset="1" />
                                     </RadialGradientBrush>
                                 </Ellipse.Fill>
                             </Ellipse>
-                            <Ellipse x:Name="Core" Margin="6" Stroke="#425B81" StrokeThickness="1" IsHitTestVisible="False">
+                            <Ellipse x:Name="Core" Margin="6" StrokeThickness="1" IsHitTestVisible="False">
+                                <Ellipse.Stroke>
+                                    <SolidColorBrush Color="{DynamicResource AssistantCoreEdgeColor}" />
+                                </Ellipse.Stroke>
                                 <Ellipse.Fill>
                                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                        <GradientStop Color="#193B52" Offset="0" />
-                                        <GradientStop Color="#101E37" Offset="0.55" />
-                                        <GradientStop Color="#282346" Offset="1" />
+                                        <GradientStop Color="{DynamicResource AssistantCoreStartColor}" Offset="0" />
+                                        <GradientStop Color="{DynamicResource AssistantCoreMiddleColor}" Offset="0.55" />
+                                        <GradientStop Color="{DynamicResource AssistantCoreEndColor}" Offset="1" />
                                     </LinearGradientBrush>
                                 </Ellipse.Fill>
                             </Ellipse>
@@ -91,15 +94,15 @@
                                      StrokeDashCap="Round" IsHitTestVisible="False">
                                 <Ellipse.Stroke>
                                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                        <GradientStop Color="#68E8F6" Offset="0" />
-                                        <GradientStop Color="#7599FF" Offset="0.5" />
-                                        <GradientStop Color="#B294FF" Offset="1" />
+                                        <GradientStop Color="{DynamicResource AssistantOrbitStartColor}" Offset="0" />
+                                        <GradientStop Color="{DynamicResource AssistantOrbitMiddleColor}" Offset="0.5" />
+                                        <GradientStop Color="{DynamicResource AssistantOrbitEndColor}" Offset="1" />
                                     </LinearGradientBrush>
                                 </Ellipse.Stroke>
                             </Ellipse>
-                            <Ellipse x:Name="InnerOrbit" Margin="7" Stroke="#8BCCF0" StrokeThickness="0.7"
+                            <Ellipse x:Name="InnerOrbit" Margin="7" Stroke="{DynamicResource CyanHighlightBrush}" StrokeThickness="0.7"
                                      Opacity="0.4" IsHitTestVisible="False" />
-                            <Ellipse x:Name="FocusRing" Margin="0.5" Stroke="#D1C4FF" StrokeThickness="2"
+                            <Ellipse x:Name="FocusRing" Margin="0.5" Stroke="{DynamicResource AssistantFocusBrush}" StrokeThickness="2"
                                      Visibility="Collapsed" IsHitTestVisible="False" />
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Grid>
@@ -168,7 +171,7 @@
 
         <Border
             Grid.RowSpan="3"
-            Background="{DynamicResource SurfaceAltBrush}"
+            Background="{DynamicResource BlueVioletSurfaceBrush}"
             BorderBrush="{DynamicResource BorderBrush}"
             BorderThickness="0,0,1,0">
             <Grid Margin="18,22">
@@ -179,15 +182,31 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <StackPanel>
-                    <TextBlock
-                        FontSize="20"
-                        FontWeight="SemiBold"
-                        Text="苏影枢"
-                        TextWrapping="Wrap" />
-                    <TextBlock
-                        Margin="0,5,0,0"
-                        Style="{StaticResource SecondaryText}"
-                        Text="本地图片工作台" />
+                    <Border Padding="12" CornerRadius="10" Background="{DynamicResource NavigationSurfaceBrush}">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="36" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <!-- The lens, crop corners and orbit are a single static vector family. -->
+                                <Viewbox Width="28" Height="28" HorizontalAlignment="Left" IsHitTestVisible="False">
+                                    <Grid Width="40" Height="40">
+                                        <Ellipse Margin="7" Fill="{DynamicResource PrimaryBrush}" />
+                                        <Ellipse Margin="3" Stroke="{DynamicResource CyanHighlightBrush}" StrokeThickness="2"
+                                                 StrokeDashArray="24 5" />
+                                        <Path Data="M 2,12 L 2,2 12,2 M 38,28 L 38,38 28,38"
+                                              Stroke="{DynamicResource NavigationTextBrush}" StrokeThickness="3"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                    </Grid>
+                                </Viewbox>
+                                <TextBlock Grid.Column="1" FontSize="20" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource NavigationTextBrush}" Text="苏影枢" />
+                            </Grid>
+                            <TextBlock Margin="0,8,0,0" FontSize="12"
+                                       Foreground="{DynamicResource NavigationMutedBrush}" Text="本地图片工作台" />
+                        </StackPanel>
+                    </Border>
                     <TextBlock x:Name="BuildStamp" Margin="0,8,0,0"
                                FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
                                Text="3.2.0" AutomationProperties.Name="构建版本 3.2.0"
@@ -316,7 +335,7 @@
                             AutomationProperties.Name="查看模型下载进度与暂停、取消控制"
                             ToolTip="{Binding Assistant.DownloadStatus}">
                         <StackPanel>
-                            <TextBlock Text="模型下载 · 查看" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryBrush}" />
+                            <TextBlock Text="模型下载 · 查看" FontWeight="SemiBold" Foreground="{DynamicResource HighlightTextBrush}" />
                             <TextBlock Text="{Binding Assistant.DownloadStatus}" TextTrimming="CharacterEllipsis"
                                        Margin="0,2,0,0" AutomationProperties.LiveSetting="Polite" />
                         </StackPanel>
@@ -340,14 +359,24 @@
                 <RowDefinition Height="2*" MinHeight="210" />
             </Grid.RowDefinitions>
 
+            <!-- Offset surface provides static depth without a bitmap effect or new render loop. -->
+            <Border x:Name="PreviewWorkspaceDepth" Margin="3,32,-3,-4" CornerRadius="10"
+                    Background="{DynamicResource DepthSurfaceBrush}" IsHitTestVisible="False" />
             <TabControl>
                 <TabItem Header="处理后">
-                    <Border
-                        Background="{DynamicResource SurfaceBrush}"
+                    <Border x:Name="PreviewWorkspaceCard"
+                        Background="{DynamicResource WorkspaceCardBrush}"
                         BorderBrush="{DynamicResource BorderBrush}"
                         BorderThickness="1"
-                        CornerRadius="6">
+                        CornerRadius="10">
                         <Grid>
+                            <Border Height="1" Margin="12,0" VerticalAlignment="Top" Opacity="0.5"
+                                    Background="{DynamicResource NavigationTextBrush}" IsHitTestVisible="False" />
+                            <Path x:Name="PreviewCropCorners" Width="40" Height="40" Margin="16"
+                                  HorizontalAlignment="Right" VerticalAlignment="Top"
+                                  Data="M 0,14 L 0,0 14,0 M 40,26 L 40,40 26,40"
+                                  Stroke="{DynamicResource CyanHighlightBrush}" StrokeThickness="1.5" Opacity="0.5"
+                                  IsHitTestVisible="False" />
                             <Image
                                 Margin="14,14,14,38"
                                 Source="{Binding Preview.ProcessedImage}"

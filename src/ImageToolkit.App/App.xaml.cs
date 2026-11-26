@@ -39,7 +39,26 @@ public partial class App : System.Windows.Application
 
     protected override async void OnStartup(StartupEventArgs e)
     {
+        // The workbench uses static 2D visuals. Limit graphics rendering caches
+        // for an otherwise idle image-processing tool.
+        System.Windows.Media.RenderOptions.ProcessRenderMode =
+            System.Windows.Interop.RenderMode.SoftwareOnly;
         base.OnStartup(e);
+
+        if (e.Args is ["--verify-installation", var verificationDirectory])
+        {
+            try
+            {
+                await InstallationSmokeTest.RunAsync(verificationDirectory);
+                Shutdown(0);
+            }
+            catch (Exception exception)
+            {
+                Trace.WriteLine($"安装验收失败：{exception}");
+                Shutdown(1);
+            }
+            return;
+        }
 
         try
         {

@@ -7,9 +7,6 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $solution = Join-Path $root 'ImageToolkit.sln'
 $largeFileGuard = Join-Path $PSScriptRoot 'check-large-files.ps1'
 & $largeFileGuard -Root $root
-if ($LASTEXITCODE -ne 0) {
-    throw "Large-file check failed with exit code $LASTEXITCODE."
-}
 $dotnetCommand = Get-Command dotnet -ErrorAction SilentlyContinue
 $dotnet = if ($dotnetCommand) {
     $dotnetCommand.Source

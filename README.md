@@ -9,6 +9,8 @@
 
 图片处理全程在本机执行，不上传图片、文件路径、配置或日志。
 
+> **当前功能分支（2026-11-26）：** 低内存处理、静态纵深界面、新镜片图标和干净卸载已在 `perf/low-memory-clean-install` 实现。普通处理与安装卸载实测见 [测试记录](docs/test.md)，本轮未重新验收生产 AI 模型；下方版本说明及 AI 示例保留为历史记录。
+
 > **3.2.0（2026-09-24）：** 新增本机故障检查与脱敏报告导出、可编辑偏好卡片；离线回答先展示简短结论和相关步骤，详细说明折叠。保持离线推理、人工确认与图片处理优先。Windows 10 原生运行库问题仍需实机复测。
 
 > **3.1.0（2026-09-09）：** 离线问答结合相关个人知识、内置软件手册与本地模型能力；回答可展开查看实际提供给模型的参考。新增偏好确认、临时限制和结构化回答校验，失败明确回退本地说明。模型推测不等于已确认故障，仍可能附带无关建议。发布状态以 GitHub Release 为准。
@@ -216,7 +218,7 @@ AI 抠图默认关闭，不影响普通图片处理。首次使用时可在“AI
 - Windows“设置” -> “应用” -> “已安装的应用” -> 搜索“苏影枢” -> “卸载”。
 - Windows 开始菜单 -> “苏影枢” -> 运行卸载入口。
 
-卸载不会删除用户生成或导出的图片。深色数据选择窗默认保留数据，可单独勾选“清除 AI 助手知识与记录”（删除 `assistant` 中知识、对话、偏好与授权设置，保留旧配置和所有模型），也可明确选择清除全部用户数据。静默卸载不删除用户数据。清除失败会报告，不将未清完表述为成功。
+卸载不会删除用户生成或导出的图片。当前开发分支默认勾选“清除全部用户数据”，确认后清理应用文件、快捷方式、卸载登记和固定应用数据目录；取消勾选可保留个人数据。静默彻底卸载使用 `/PURGEUSERDATA`，省略时保留数据。清理边界和简洁命令见 [安装卸载说明](docs/releases/v3.2.0-installation.md)。清除失败会报告。
 
 ![苏影枢卸载确认](docs/images/uninstaller-wizard.png)
 
@@ -251,8 +253,12 @@ tests/
   ImageToolkit.Application.Tests/
   ImageToolkit.Domain.Tests/
   ImageToolkit.Infrastructure.Tests/
+  UserAssets/                     测试资源说明；下载图片不进入 Git
 installer/                         Inno Setup 安装脚本
 scripts/                           构建、测试、发布和打包脚本
+tools/                             独立资源探针源码
+docs/                              设计、测试记录和许可
+artifacts/                         本地构建与验收产物，不进入 Git
 ```
 
 ## 开发与构建
@@ -277,6 +283,20 @@ powershell -ExecutionPolicy Bypass -File scripts/publish.ps1
 powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 3.0.0
 ```
 
+本分支的一键安装验收：
+
+```powershell
+pwsh -File scripts/package.ps1 -VerifyInstallation
+```
+
+脚本在全新临时目录安装，启动主窗口，处理 JPEG/WebP/PNG/TIFF/BMP 后彻底卸载，检查安装目录、数据、快捷方式、登记和进程残留。已有用户安装或数据时停止，避免污染。不会发布 GitHub Release。
+
+本分支的资源保护：导入/预览/处理共享 12000×12000、6000 万像素预算；AI 批处理单 worker，普通处理按图片规模和可用内存调整并发；队列及日志有界。压缩探测落临时文件，不保留候选结果数组。默认 Magick 像素缓存内存 768 MiB、单次分配 256 MiB、磁盘缓存 2 GiB，这些限制不代表整个进程的内存上限。
+
+工作台使用软件渲染和静态矢量，降低图形缓存常驻占用。本机空闲工作集由约 444 MiB 降至 123 MiB，私有内存由 383 MiB 降至 63 MiB；数值与硬件、驱动和负载有关，高 DPI 下的软件渲染 CPU 开销仍需异机验证。
+
+所有脚本和提交/推送钩子拒绝超过 300 MiB 的文件。新检出后执行 `git config core.hooksPath .githooks` 启用钩子；推送会检查可达历史中的 blob 大小，仅从后续提交删除大文件也不能绕过。手动完整扫描使用 `pwsh -File scripts/check-large-files.ps1 -IncludeIgnored`。测试图和性能指标见 [资源探针](tools/ImageToolkit.ResourceProbe/README.md) 与 [本轮测试记录](docs/test.md)。
+
 上述 publish/package 是本地构建命令，不代表上传或正式发布；完整测试及发布由维护者另行执行。Worker 的完整 CPU 运行依赖应与程序一起保留，不能只复制主 EXE，也不能把已下载的权重加入产物。
 
 本地输出目录：
@@ -297,7 +317,7 @@ powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 3.0.0
 
 v1.1.0 已完成从 v1.0.0 覆盖升级、全新启动、卸载和安装目录残留检查；v2.0.0 已完成 Release 构建、自动化测试、真实 HR Matting 推理、内存和批处理链路验收。
 
-以上为旧版本验收记录，不自动适用于 3.0.0。新增知识库与助手有分阶段测试记录，但 3.0.0 未完成全部回答质量与发布验收；本轮文档更新不重新运行测试或发布。
+以上为旧版本验收记录，不自动适用于当前分支。2026-11-26 的非模型回归、图片资源对比和安装卸载结果见 [本轮测试记录](docs/test.md)；生产模型和异机兼容性仍需独立验收，本轮不发布 Release。
 
 ## 版本记录
 

@@ -12,6 +12,7 @@ public partial class MainWindow : Window
     private readonly MainWindowViewModel _viewModel;
     private readonly IUserDialogService _dialogs;
     private bool _closeApproved;
+    private bool _closeInProgress;
 
     public MainWindow(
         MainWindowViewModel viewModel,
@@ -94,10 +95,28 @@ public partial class MainWindow : Window
         }
 
         e.Cancel = true;
-        if (await _viewModel.PrepareCloseAsync())
+        if (_closeInProgress)
         {
-            _closeApproved = true;
-            Close();
+            return;
+        }
+
+        _closeInProgress = true;
+        try
+        {
+            if (await _viewModel.PrepareCloseAsync())
+            {
+                // Cleanup may complete synchronously. Leave the Closing call stack
+                // before retrying Close, including when a second request arrives.
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    _closeApproved = true;
+                    Close();
+                });
+            }
+        }
+        finally
+        {
+            _closeInProgress = false;
         }
     }
 }

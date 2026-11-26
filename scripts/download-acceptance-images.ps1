@@ -1,5 +1,5 @@
 param(
-    [string]$OutputDirectory = "tmp/acceptance-100",
+    [string]$OutputDirectory = "tests/UserAssets/downloaded",
     [int]$TargetCount = 100,
     [int]$RequestDelayMilliseconds = 1500,
     [string[]]$SceneKeys = @()
@@ -99,9 +99,10 @@ foreach ($scene in $scenes.GetEnumerator()) {
                     -Uri $downloadUrl `
                     -Headers $headers `
                     -Method Head
-                $contentLengthHeader = $head.Headers['Content-Length']
-                if ($contentLengthHeader -and
-                    [long]$contentLengthHeader -gt $maximumBytes) {
+                $contentLengthHeader = @($head.Headers['Content-Length'])[0]
+                $contentLength = 0L
+                if ([long]::TryParse($contentLengthHeader, [ref]$contentLength) -and
+                    $contentLength -gt $maximumBytes) {
                     Write-Warning (
                         "跳过超过 300 MB 的图片：$($page.title) " +
                         "($contentLengthHeader bytes)")

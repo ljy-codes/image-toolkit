@@ -3,14 +3,156 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Ellipse = System.Windows.Shapes.Ellipse;
 using System.Windows.Threading;
 using System.Xml.Linq;
 
 namespace ImageToolkit.App.Tests;
 
+[Collection(WpfRenderingCollection.Name)]
 public sealed class UiPolishRenderTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Theme_semantics_are_readable_and_replace_existing_vector_and_card_colors(bool dark) =>
+        DarkDialogTests.OnSta(() =>
+        {
+            var window = LoadWorkbench(dark, 14);
+            try
+            {
+                var content = (FrameworkElement)window.Content;
+                content.Measure(new Size(1320, 820));
+                content.Arrange(new Rect(0, 0, 1320, 820));
+                content.UpdateLayout();
+                Color ColorOf(string key) => Assert.IsType<SolidColorBrush>(window.FindResource(key)).Color;
+                Assert.Equal(ColorConverter.ConvertFromString("#171B2D"), ColorOf("NavigationSurfaceBrush"));
+                if (!dark)
+                {
+                    Assert.Equal(ColorConverter.ConvertFromString("#F5F6FA"), ColorOf("WindowBackgroundBrush"));
+                    Assert.Equal(ColorConverter.ConvertFromString("#252B3D"), ColorOf("TextPrimaryBrush"));
+                    Assert.Equal(ColorConverter.ConvertFromString("#7054DE"), ColorOf("PrimaryBrush"));
+                    Assert.Equal(ColorConverter.ConvertFromString("#5C40C7"), ColorOf("PrimaryHoverBrush"));
+                    Assert.Equal(ColorConverter.ConvertFromString("#F0ECFC"), ColorOf("SelectionBrush"));
+                }
+                foreach (var surface in new[] { "WindowBackgroundBrush", "SurfaceBrush", "SurfaceAltBrush" })
+                foreach (var text in new[] { "TextPrimaryBrush", "TextSecondaryBrush" })
+                    Assert.True(Contrast(ColorOf(text), ColorOf(surface)) >= 4.5, $"{text} on {surface} in dark={dark}");
+                Assert.True(Contrast(ColorOf("NavigationTextBrush"), ColorOf("NavigationSurfaceBrush")) >= 4.5);
+                Assert.True(Contrast(Colors.White, ColorOf("PrimaryBrush")) >= 4.5);
+                Assert.IsType<SolidColorBrush>(window.FindResource("WarmWarningSurfaceBrush"));
+
+                var card = Assert.IsType<Border>(window.FindName("PreviewWorkspaceCard"));
+                var fill = Assert.IsType<LinearGradientBrush>(card.Background);
+                Assert.NotEqual(fill.GradientStops[0].Color, fill.GradientStops[^1].Color);
+                var entry = Assert.Single(Descendants(content).OfType<Button>(), b => Equals(b.Content, "AI"));
+                var core = Assert.IsType<Ellipse>(entry.Template.FindName("Core", entry));
+                var orbit = Assert.IsType<Ellipse>(entry.Template.FindName("Orbit", entry));
+                var coreBefore = Assert.IsType<LinearGradientBrush>(core.Fill).GradientStops[0].Color;
+                var orbitBefore = Assert.IsType<LinearGradientBrush>(orbit.Stroke).GradientStops[1].Color;
+                var cardBefore = fill.GradientStops[^1].Color;
+                Assert.False(Assert.IsType<System.Windows.Shapes.Path>(window.FindName("PreviewCropCorners")).IsHitTestVisible);
+                window.Resources.MergedDictionaries[0] = Theme(!dark);
+                content.UpdateLayout();
+                Assert.NotEqual(coreBefore, Assert.IsType<LinearGradientBrush>(core.Fill).GradientStops[0].Color);
+                Assert.NotEqual(orbitBefore, Assert.IsType<LinearGradientBrush>(orbit.Stroke).GradientStops[1].Color);
+                Assert.NotEqual(cardBefore, Assert.IsType<LinearGradientBrush>(card.Background).GradientStops[^1].Color);
+                Assert.True(entry.IsEnabled);
+                Assert.True(entry.IsTabStop);
+                Assert.True(entry.Focusable);
+            }
+            finally { window.Close(); }
+        });
+
+    [Fact]
+    public void Icon_generator_emits_decodable_transparent_frames_with_the_brand_palette() =>
+        DarkDialogTests.OnSta(() =>
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "ImageToolkit-icon-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                var output = Path.Combine(directory, "nested", "generated.ico");
+                var start = new System.Diagnostics.ProcessStartInfo("powershell.exe")
+                {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true,
+                    RedirectStandardOutput = true
+                };
+                foreach (var argument in new[] { "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File",
+                             UiPolishTests.RepositoryFile("scripts/generate-icon.ps1"), "-OutputPath", output })
+                    start.ArgumentList.Add(argument);
+                using var process = System.Diagnostics.Process.Start(start)!;
+                var standardOutput = process.StandardOutput.ReadToEndAsync();
+                var standardError = process.StandardError.ReadToEndAsync();
+                var exited = process.WaitForExit(30_000);
+                if (!exited) process.Kill(entireProcessTree: true);
+                Assert.True(exited, "Icon generator exceeded 30 seconds.");
+                Assert.True(process.ExitCode == 0, standardError.GetAwaiter().GetResult() + standardOutput.GetAwaiter().GetResult());
+                Assert.InRange(new FileInfo(output).Length, 1, 256 * 1024);
+                using var reader = new BinaryReader(File.OpenRead(output));
+                Assert.Equal(0, reader.ReadUInt16());
+                Assert.Equal(1, reader.ReadUInt16());
+                var sizes = new[] { 16, 24, 32, 48, 64, 128, 256 };
+                Assert.Equal(sizes.Length, reader.ReadUInt16());
+                foreach (var size in sizes)
+                {
+                    var width = reader.ReadByte();
+                    var height = reader.ReadByte();
+                    Assert.Equal(size, width == 0 ? 256 : width);
+                    Assert.Equal(size, height == 0 ? 256 : height);
+                    reader.ReadUInt16();
+                    Assert.Equal(1, reader.ReadUInt16());
+                    Assert.Equal(32, reader.ReadUInt16());
+                    var length = reader.ReadUInt32();
+                    var offset = reader.ReadUInt32();
+                    var nextEntry = reader.BaseStream.Position;
+                    Assert.InRange(offset + length, 0L, reader.BaseStream.Length);
+                    reader.BaseStream.Position = offset;
+                    using var image = new MemoryStream(reader.ReadBytes((int)length));
+                    var frame = new PngBitmapDecoder(image, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames[0];
+                    Assert.Equal(size, frame.PixelWidth);
+                    Assert.Equal(size, frame.PixelHeight);
+                    var pixels = new byte[size * size * 4];
+                    new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0).CopyPixels(pixels, size * 4, 0);
+                    Assert.Equal(0, pixels[3]); // Transparent outside the rounded tile.
+                    var purple = 0;
+                    var cyan = 0;
+                    for (var i = 0; i < pixels.Length; i += 4)
+                    {
+                        if (pixels[i + 3] < 200) continue;
+                        if (pixels[i] > 160 && pixels[i + 1] < 140 && pixels[i + 2] > 70) purple++;
+                        if (pixels[i] > 160 && pixels[i + 1] > 150 && pixels[i + 2] < 130) cyan++;
+                    }
+                    Assert.True(purple > size * size / 25, $"Purple lens missing at {size}px.");
+                    Assert.True(cyan > size * size / 150, $"Cyan orbit missing at {size}px.");
+                    reader.BaseStream.Position = nextEntry;
+                }
+            }
+            finally { Directory.Delete(directory, recursive: true); }
+        });
+
+    private static ResourceDictionary Theme(bool dark) => new()
+    {
+        Source = new Uri($"/ImageToolkit.App;component/Resources/Colors{(dark ? ".Dark" : "")}.xaml", UriKind.Relative)
+    };
+
+    private static double Contrast(Color first, Color second)
+    {
+        static double Luminance(Color color)
+        {
+            static double Linear(byte channel)
+            {
+                var value = channel / 255d;
+                return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
+            }
+            return 0.2126 * Linear(color.R) + 0.7152 * Linear(color.G) + 0.0722 * Linear(color.B);
+        }
+        var a = Luminance(first);
+        var b = Luminance(second);
+        return (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -83,8 +225,7 @@ public sealed class UiPolishRenderTests
     public void Refinement_0909_core_renders_static_layers_and_keeps_click_and_keyboard_contract() =>
         DarkDialogTests.OnSta(() =>
         {
-            var path = System.IO.Path.GetFullPath(System.IO.Path.Combine(AppContext.BaseDirectory,
-                "..", "..", "..", "..", "..", "src", "ImageToolkit.App", "MainWindow.xaml"));
+            var path = UiPolishTests.RepositoryFile("src/ImageToolkit.App/MainWindow.xaml");
             XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
             XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
             var markup = XDocument.Load(path);
@@ -326,8 +467,7 @@ public sealed class UiPolishRenderTests
 
     private static Window LoadWorkbench(bool dark, double fontSize)
     {
-        var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..",
-            "src", "ImageToolkit.App", "MainWindow.xaml"));
+        var path = UiPolishTests.RepositoryFile("src/ImageToolkit.App/MainWindow.xaml");
         var document = XDocument.Load(path);
         XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";

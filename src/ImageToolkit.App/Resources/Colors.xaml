@@ -1,18 +1,46 @@
 <ResourceDictionary
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Color x:Key="WindowBackgroundColor">#F3F5F7</Color>
+    <!-- Palette primitives shared with the vector mark. -->
+    <Color x:Key="BrandNavyColor">#171B2D</Color>
+    <Color x:Key="BrandPurpleColor">#7054DE</Color>
+    <Color x:Key="BrandCyanColor">#51D5DC</Color>
+    <Color x:Key="BrandGreenColor">#269F83</Color>
+    <Color x:Key="BrandAmberColor">#D78B21</Color>
+
+    <!-- Semantic colors: existing keys remain available to every view. -->
+    <Color x:Key="WindowBackgroundColor">#F5F6FA</Color>
     <Color x:Key="SurfaceColor">#FFFFFF</Color>
-    <Color x:Key="SurfaceAltColor">#F7F8FA</Color>
-    <Color x:Key="BorderColor">#D9DEE5</Color>
-    <Color x:Key="TextPrimaryColor">#1B1F24</Color>
-    <Color x:Key="TextSecondaryColor">#5D6673</Color>
-    <Color x:Key="PrimaryColor">#1769E0</Color>
-    <Color x:Key="PrimaryHoverColor">#0F56C3</Color>
-    <Color x:Key="SelectionColor">#E7F0FD</Color>
-    <Color x:Key="SuccessColor">#18864B</Color>
-    <Color x:Key="WarningColor">#A15C00</Color>
-    <Color x:Key="DangerColor">#C43737</Color>
+    <Color x:Key="SurfaceAltColor">#F0ECFC</Color>
+    <Color x:Key="BorderColor">#DCE0EC</Color>
+    <Color x:Key="TextPrimaryColor">#252B3D</Color>
+    <Color x:Key="TextSecondaryColor">#5E6578</Color>
+    <Color x:Key="PrimaryColor">#7054DE</Color>
+    <Color x:Key="PrimaryHoverColor">#5C40C7</Color>
+    <Color x:Key="SelectionColor">#F0ECFC</Color>
+    <!-- Status text uses a deeper tone than decorative palette accents. -->
+    <Color x:Key="SuccessColor">#16735F</Color>
+    <Color x:Key="WarningColor">#996019</Color>
+    <Color x:Key="DangerColor">#B73F50</Color>
+    <Color x:Key="NavigationTextColor">#F5F6FA</Color>
+    <Color x:Key="NavigationMutedColor">#BEC4DA</Color>
+    <Color x:Key="BlueVioletSurfaceColor">#F7F5FD</Color>
+    <Color x:Key="DepthSurfaceColor">#E4E0F1</Color>
+    <Color x:Key="WarmWarningSurfaceColor">#FFF6E6</Color>
+    <Color x:Key="HighlightTextColor">#126876</Color>
+
+    <!-- Component colors: all assistant stops are theme-aware, with no animation. -->
+    <Color x:Key="AssistantCoreStartColor">#283050</Color>
+    <Color x:Key="AssistantCoreMiddleColor">#171B2D</Color>
+    <Color x:Key="AssistantCoreEndColor">#3E315F</Color>
+    <Color x:Key="AssistantCoreEdgeColor">#716A9C</Color>
+    <Color x:Key="AssistantOrbitStartColor">#37B5C1</Color>
+    <Color x:Key="AssistantOrbitMiddleColor">#7054DE</Color>
+    <Color x:Key="AssistantOrbitEndColor">#AC8CF1</Color>
+    <Color x:Key="AssistantGlowColor">#6051D5DC</Color>
+    <Color x:Key="AssistantGlowFadeColor">#0051D5DC</Color>
+    <Color x:Key="AssistantFocusColor">#7054DE</Color>
+    <Color x:Key="AssistantTextColor">#F1FBFF</Color>
 
     <SolidColorBrush x:Key="WindowBackgroundBrush" Color="{StaticResource WindowBackgroundColor}" />
     <SolidColorBrush x:Key="SurfaceBrush" Color="{StaticResource SurfaceColor}" />
@@ -26,18 +54,35 @@
     <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessColor}" />
     <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}" />
     <SolidColorBrush x:Key="DangerBrush" Color="{StaticResource DangerColor}" />
-    <SolidColorBrush x:Key="PresetTabAccentBrush" Color="#6C62AE" />
-    <SolidColorBrush x:Key="PresetTabFillBrush" Color="#EBE8F7" />
+    <SolidColorBrush x:Key="NavigationSurfaceBrush" Color="{StaticResource BrandNavyColor}" />
+    <SolidColorBrush x:Key="NavigationTextBrush" Color="{StaticResource NavigationTextColor}" />
+    <SolidColorBrush x:Key="NavigationMutedBrush" Color="{StaticResource NavigationMutedColor}" />
+    <SolidColorBrush x:Key="BlueVioletSurfaceBrush" Color="{StaticResource BlueVioletSurfaceColor}" />
+    <SolidColorBrush x:Key="CyanHighlightBrush" Color="{StaticResource BrandCyanColor}" />
+    <SolidColorBrush x:Key="SuccessAccentBrush" Color="{StaticResource BrandGreenColor}" />
+    <SolidColorBrush x:Key="WarningAccentBrush" Color="{StaticResource BrandAmberColor}" />
+    <SolidColorBrush x:Key="WarmWarningSurfaceBrush" Color="{StaticResource WarmWarningSurfaceColor}" />
+    <SolidColorBrush x:Key="DepthSurfaceBrush" Color="{StaticResource DepthSurfaceColor}" />
+    <SolidColorBrush x:Key="HighlightTextBrush" Color="{StaticResource HighlightTextColor}" />
+    <SolidColorBrush x:Key="AssistantTextBrush" Color="{StaticResource AssistantTextColor}" />
+    <SolidColorBrush x:Key="AssistantFocusBrush" Color="{StaticResource AssistantFocusColor}" />
+    <LinearGradientBrush x:Key="WorkspaceCardBrush" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="{StaticResource SurfaceColor}" Offset="0" />
+        <GradientStop Color="{StaticResource BlueVioletSurfaceColor}" Offset="1" />
+    </LinearGradientBrush>
+
+    <SolidColorBrush x:Key="PresetTabAccentBrush" Color="{StaticResource BrandPurpleColor}" />
+    <SolidColorBrush x:Key="PresetTabFillBrush" Color="{StaticResource SelectionColor}" />
     <SolidColorBrush x:Key="BasicTabAccentBrush" Color="#3974B8" />
     <SolidColorBrush x:Key="BasicTabFillBrush" Color="#E3EFFB" />
     <SolidColorBrush x:Key="AiTabAccentBrush" Color="#247D83" />
     <SolidColorBrush x:Key="AiTabFillBrush" Color="#DFF1F1" />
-    <SolidColorBrush x:Key="OutputTabAccentBrush" Color="#397D56" />
-    <SolidColorBrush x:Key="OutputTabFillBrush" Color="#E4F2E9" />
-    <SolidColorBrush x:Key="MetadataTabAccentBrush" Color="#946923" />
-    <SolidColorBrush x:Key="MetadataTabFillBrush" Color="#F7EDD9" />
+    <SolidColorBrush x:Key="OutputTabAccentBrush" Color="{StaticResource BrandGreenColor}" />
+    <SolidColorBrush x:Key="OutputTabFillBrush" Color="#EAF7F2" />
+    <SolidColorBrush x:Key="MetadataTabAccentBrush" Color="{StaticResource BrandAmberColor}" />
+    <SolidColorBrush x:Key="MetadataTabFillBrush" Color="{StaticResource WarmWarningSurfaceColor}" />
     <SolidColorBrush x:Key="AppearanceTabAccentBrush" Color="#8555A5" />
     <SolidColorBrush x:Key="AppearanceTabFillBrush" Color="#F0E7F7" />
-    <SolidColorBrush x:Key="AiEntryFillBrush" Color="#E2F2F3" />
-    <SolidColorBrush x:Key="AiEntryTextBrush" Color="#175E66" />
+    <SolidColorBrush x:Key="AiEntryFillBrush" Color="{StaticResource BlueVioletSurfaceColor}" />
+    <SolidColorBrush x:Key="AiEntryTextBrush" Color="{StaticResource HighlightTextColor}" />
 </ResourceDictionary>

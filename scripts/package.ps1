@@ -1,7 +1,8 @@
 param(
     [string]$Version = '3.2.0',
     [string]$Configuration = 'Release',
-    [string]$SignToolCommand
+    [string]$SignToolCommand,
+    [switch]$VerifyInstallation
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,9 +12,6 @@ $installerScript = Join-Path $root 'installer\ImageToolkit.iss'
 $output = Join-Path $root 'artifacts\installer'
 $largeFileGuard = Join-Path $PSScriptRoot 'check-large-files.ps1'
 & $largeFileGuard -Root $root
-if ($LASTEXITCODE -ne 0) {
-    throw "Large-file check failed with exit code $LASTEXITCODE."
-}
 $artifactsRoot = [IO.Path]::GetFullPath((Join-Path $root 'artifacts'))
 $staging = Join-Path $artifactsRoot "installer-staging-$PID"
 
@@ -61,6 +59,10 @@ try {
     New-Item -ItemType Directory -Force -Path $output | Out-Null
     $setup = Join-Path $output 'ImageToolkitSetup.exe'
     Copy-Item -LiteralPath $stagedSetup -Destination $setup -Force
+    & $largeFileGuard -Root $output -IncludeIgnored
+    if ($VerifyInstallation) {
+        & (Join-Path $PSScriptRoot 'verify-installation.ps1') -InstallerPath $setup
+    }
     Write-Host "Installer completed: $setup"
 }
 finally {

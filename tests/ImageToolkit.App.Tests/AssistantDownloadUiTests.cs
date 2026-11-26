@@ -13,6 +13,7 @@ using ImageToolkit.App.Views;
 namespace ImageToolkit.App.Tests;
 
 /// <summary>UI-only contract tests: no network, downloader, application launch or real preferences.</summary>
+[Collection(WpfRenderingCollection.Name)]
 public sealed class AssistantDownloadUiTests
 {
     private static readonly XNamespace P = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";

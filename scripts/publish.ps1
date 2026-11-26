@@ -8,9 +8,6 @@ $project = Join-Path $root 'src\ImageToolkit.App\ImageToolkit.App.csproj'
 $output = Join-Path $root 'artifacts\publish\win-x64'
 $largeFileGuard = Join-Path $PSScriptRoot 'check-large-files.ps1'
 & $largeFileGuard -Root $root
-if ($LASTEXITCODE -ne 0) {
-    throw "Large-file check failed with exit code $LASTEXITCODE."
-}
 $dotnetCommand = Get-Command dotnet -ErrorAction SilentlyContinue
 $dotnet = if ($dotnetCommand) {
     $dotnetCommand.Source
@@ -72,4 +69,5 @@ if (-not (Test-Path -LiteralPath $executable)) {
     throw "Published output does not contain the application executable: $executable"
 }
 
+& $largeFileGuard -Root $output -IncludeIgnored
 Write-Host "Publish completed: $output"

@@ -23,8 +23,59 @@ public sealed class UiPolishTests
             e => (string?)e.Attribute(x + "Name") == "ConversationList");
         Assert.Equal("Pixel", (string?)conversation.Attribute("VirtualizingPanel.ScrollUnit"));
     }
-    private static string Source(string relative) => Path.GetFullPath(Path.Combine(
-        AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "ImageToolkit.App", relative));
+    private static string Source(string relative) => RepositoryFile(Path.Combine("src", "ImageToolkit.App", relative));
+
+    internal static string RepositoryFile(string relative)
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "src", "ImageToolkit.App", "MainWindow.xaml")))
+                return Path.Combine(directory.FullName, relative);
+        }
+        throw new DirectoryNotFoundException("Cannot locate the workbench source from the test output directory.");
+    }
+
+    [Fact]
+    public void Visual_system_preserves_theme_keys_and_uses_dynamic_semantics_without_animation()
+    {
+        XNamespace p = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var light = XDocument.Load(Source("Resources/Colors.xaml"));
+        var dark = XDocument.Load(Source("Resources/Colors.Dark.xaml"));
+        var keys = light.Root!.Elements().Select(e => (string)e.Attribute(x + "Key")!).ToHashSet();
+        Assert.True(keys.SetEquals(dark.Root!.Elements().Select(e => (string)e.Attribute(x + "Key")!)));
+        foreach (var legacy in new[] { "WindowBackground", "Surface", "SurfaceAlt", "Border", "TextPrimary",
+                     "TextSecondary", "Primary", "PrimaryHover", "Selection", "Success", "Warning", "Danger" })
+        {
+            Assert.Contains(legacy + "Color", keys);
+            Assert.Contains(legacy + "Brush", keys);
+        }
+        foreach (var semantic in new[] { "NavigationSurfaceBrush", "NavigationTextBrush", "BlueVioletSurfaceBrush",
+                     "CyanHighlightBrush", "WarmWarningSurfaceBrush", "DepthSurfaceBrush", "WorkspaceCardBrush",
+                     "AssistantCoreStartColor", "AssistantCoreMiddleColor", "AssistantCoreEndColor",
+                     "AssistantOrbitStartColor", "AssistantOrbitMiddleColor", "AssistantOrbitEndColor" })
+            Assert.Contains(semantic, keys);
+
+        var window = XDocument.Load(Source("MainWindow.xaml"));
+        foreach (var semantic in new[] { "NavigationSurfaceBrush", "NavigationTextBrush", "CyanHighlightBrush",
+                     "DepthSurfaceBrush", "WorkspaceCardBrush", "AssistantCoreStartColor", "AssistantOrbitMiddleColor" })
+            Assert.Contains(window.Root!.DescendantsAndSelf().Attributes(), a => a.Value == $"{{DynamicResource {semantic}}}");
+        Assert.DoesNotContain(window.Descendants(), e => e.Name.LocalName is "Storyboard" or "Viewport3D" or "DropShadowEffect"
+            || e.Name.LocalName.EndsWith("Animation", StringComparison.Ordinal));
+        var card = Assert.Single(window.Descendants(p + "Border"),
+            e => (string?)e.Attribute(x + "Name") == "PreviewWorkspaceCard");
+        Assert.Equal("{DynamicResource WorkspaceCardBrush}", (string?)card.Attribute("Background"));
+    }
+
+    [Fact]
+    public void Icon_generator_uses_native_wpf_vectors_without_a_drawing_runtime_dependency()
+    {
+        var script = File.ReadAllText(RepositoryFile("scripts/generate-icon.ps1"));
+        Assert.DoesNotContain("System.Drawing", script);
+        Assert.Contains("DrawingVisual", script);
+        Assert.Contains("RenderTargetBitmap", script);
+        Assert.Contains("PngBitmapEncoder", script);
+    }
 
     [Fact]
     public void Refinement_0909_entry_has_static_navy_core_color_orbits_and_readable_build_stamp()

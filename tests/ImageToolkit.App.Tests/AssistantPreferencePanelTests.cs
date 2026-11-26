@@ -8,6 +8,7 @@ using ImageToolkit.App.Views;
 namespace ImageToolkit.App.Tests;
 
 /// <summary>Uses the actual themed WPF template off-screen, not just DisplayMemberPath metadata.</summary>
+[Collection(WpfRenderingCollection.Name)]
 public sealed class AssistantPreferencePanelTests
 {
     [Theory]

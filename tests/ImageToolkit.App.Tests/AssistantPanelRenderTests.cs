@@ -10,6 +10,7 @@ using ImageToolkit.Domain.Assistant;
 namespace ImageToolkit.App.Tests;
 
 /// <summary>Off-screen WPF layout verification; never opens a window or touches real user settings.</summary>
+[Collection(WpfRenderingCollection.Name)]
 public sealed class AssistantPanelRenderTests
 {
     [Fact]
