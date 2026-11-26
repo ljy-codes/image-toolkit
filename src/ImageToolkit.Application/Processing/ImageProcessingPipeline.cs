@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using ImageToolkit.Domain.Enums;
 using ImageToolkit.Domain.Interfaces;
 using ImageToolkit.Domain.Models;
@@ -38,6 +39,11 @@ public sealed class ImageProcessingPipeline
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(entry);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ImageProcessingResult.Cancelled(entry.SourcePath);
+        }
+
         var validation = _validator.Validate(request);
         if (!validation.IsValid)
         {
@@ -45,7 +51,7 @@ public sealed class ImageProcessingPipeline
                 entry.SourcePath,
                 validation.Errors[0].Code,
                 validation.Errors[0].Message);
-            return await ArchiveIfNeededAsync(entry, invalidResult)
+            return await ArchiveIfNeededAsync(entry, invalidResult, cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -56,39 +62,44 @@ public sealed class ImageProcessingPipeline
         };
         var extension = ToExtension(entry.SourcePath, effectiveFormat);
         string? outputPath = null;
+        IDisposable? reservation = null;
+        var started = Stopwatch.GetTimestamp();
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             outputPath = _pathResolver.Resolve(
                 entry,
                 effectiveRequest.Output,
                 extension);
+            if (effectiveRequest.Output.Mode != OutputMode.OverwriteOriginal)
+            {
+                reservation = _pathResolver.CaptureReservation(outputPath);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
             var result = await _processor.ProcessAsync(
                 entry.SourcePath,
                 outputPath,
                 effectiveRequest,
                 cancellationToken).ConfigureAwait(false);
-            return await ArchiveIfNeededAsync(entry, result).ConfigureAwait(false);
+            return await ArchiveIfNeededAsync(entry, result, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            DeleteUnusedReservation(outputPath, effectiveRequest);
             return ImageProcessingResult.Cancelled(entry.SourcePath);
         }
         catch (ImageProcessingStageException exception)
         {
-            DeleteUnusedReservation(outputPath, effectiveRequest);
             var failedResult = ImageProcessingResult.Failed(
                 entry.SourcePath,
                 exception.ErrorCode,
                 exception.Diagnostic.UserMessage,
                 exception.Diagnostic);
-            return await ArchiveIfNeededAsync(entry, failedResult)
+            return await ArchiveIfNeededAsync(entry, failedResult, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception exception)
         {
-            DeleteUnusedReservation(outputPath, effectiveRequest);
             var message =
                 $"处理未完成：{exception.Message} 本次未生成输出文件，原图保持不变。";
             var failedResult = ImageProcessingResult.Failed(
@@ -102,14 +113,34 @@ public sealed class ImageProcessingPipeline
                     null,
                     null,
                     ["检查源文件是否可读取。", "检查输出目录权限或更换保存位置后重试。"]));
-            return await ArchiveIfNeededAsync(entry, failedResult)
+            return await ArchiveIfNeededAsync(entry, failedResult, cancellationToken)
                 .ConfigureAwait(false);
+        }
+        finally
+        {
+            if (effectiveRequest.Output.Mode != OutputMode.OverwriteOriginal &&
+                outputPath is not null)
+            {
+                try
+                {
+                    if (reservation is not null) reservation.Dispose();
+                    else _pathResolver.ReleaseReservation(outputPath);
+                }
+                catch (Exception exception)
+                {
+                    Trace.WriteLine($"output.reservation.release.failed: {exception}");
+                }
+            }
+
+            Trace.WriteLine(
+                $"pipeline.stage=processing duration.ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}");
         }
     }
 
     private async Task<ImageProcessingResult> ArchiveIfNeededAsync(
         ImageImportEntry entry,
-        ImageProcessingResult result)
+        ImageProcessingResult result,
+        CancellationToken cancellationToken)
     {
         if (_failedItemArchiver is null ||
             result.Status is not (ImageProcessingStatus.Unmet or ImageProcessingStatus.Failed))
@@ -122,8 +153,12 @@ public sealed class ImageProcessingPipeline
             await _failedItemArchiver.ArchiveAsync(
                 entry,
                 result,
-                CancellationToken.None).ConfigureAwait(false);
+                cancellationToken).ConfigureAwait(false);
             return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return ImageProcessingResult.Cancelled(entry.SourcePath);
         }
         catch (Exception exception)
         {
@@ -197,20 +232,4 @@ public sealed class ImageProcessingPipeline
             _ => Path.GetExtension(sourcePath)
         };
 
-    private static void DeleteUnusedReservation(
-        string? outputPath,
-        ProcessingRequest request)
-    {
-        if (request.Output.Mode == OutputMode.OverwriteOriginal ||
-            string.IsNullOrWhiteSpace(outputPath) ||
-            !File.Exists(outputPath))
-        {
-            return;
-        }
-
-        if (new FileInfo(outputPath).Length == 0)
-        {
-            File.Delete(outputPath);
-        }
-    }
 }

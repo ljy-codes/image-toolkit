@@ -1,7 +1,9 @@
-using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
 using ImageToolkit.Domain.Enums;
 using ImageToolkit.Domain.Models;
+using ImageToolkit.Domain.Options;
 
 namespace ImageToolkit.Application.Batch;
 
@@ -13,6 +15,8 @@ public sealed class BatchTaskCoordinator
         CancellationToken,
         Task<ImageProcessingResult>> _process;
     private readonly AsyncPauseGate _pauseGate = new();
+    private readonly Func<long> _availableMemoryBytes;
+    private ChannelReader<BatchItem>? _activeReader;
     private int _isRunning;
     private BatchRunState _state = BatchRunState.Idle;
 
@@ -21,12 +25,18 @@ public sealed class BatchTaskCoordinator
             BatchItem,
             ProcessingRequest,
             CancellationToken,
-            Task<ImageProcessingResult>> process)
+            Task<ImageProcessingResult>> process,
+        Func<long>? availableMemoryBytes = null)
     {
         _process = process ?? throw new ArgumentNullException(nameof(process));
+        _availableMemoryBytes = availableMemoryBytes ??
+            (() => GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
     }
 
     public BatchRunState State => _state;
+    public int QueueCapacity { get; private set; }
+    public int QueueLength => Volatile.Read(ref _activeReader)?.Count ?? 0;
+    public int EffectiveWorkerCount { get; private set; }
 
     public void Pause()
     {
@@ -53,71 +63,124 @@ public sealed class BatchTaskCoordinator
         ProcessingRequest request,
         int workerCount,
         IProgress<BatchItem>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        PixelSize? maximumPixelSize = null)
     {
         ArgumentNullException.ThrowIfNull(items);
         ArgumentNullException.ThrowIfNull(request);
+        var requestedWorkers = ResolveWorkerCount(workerCount);
 
         if (Interlocked.CompareExchange(ref _isRunning, 1, 0) != 0)
         {
             throw new InvalidOperationException("已有批处理任务正在运行。");
         }
 
-        var batchItems = items.ToArray();
-        var requestSnapshot = CloneRequest(request);
-        var concurrency = ResolveWorkerCount(workerCount);
-        var results = new ConcurrentBag<ImageProcessingResult>();
-        var completedPaths = new ConcurrentDictionary<string, byte>(
-            StringComparer.OrdinalIgnoreCase);
-        _pauseGate.Resume();
-        _state = BatchRunState.Running;
-
         try
         {
-            var channel = Channel.CreateUnbounded<BatchItem>(
-                new UnboundedChannelOptions
+            var requestSnapshot = CloneRequest(request);
+            var concurrency = requestSnapshot.AiBackgroundRemoval.Mode == BackgroundRemovalMode.Disabled
+                ? LimitWorkersByMemory(requestedWorkers, maximumPixelSize, requestSnapshot)
+                : 1;
+            EffectiveWorkerCount = concurrency;
+            QueueCapacity = Math.Max(4, concurrency * 2);
+            var counts = new ResultCounts();
+            var knownTotal = items is IReadOnlyCollection<BatchItem> collection
+                ? collection.Count
+                : items.TryGetNonEnumeratedCount(out var count) ? count : (int?)null;
+            var enumerated = 0;
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _pauseGate.Resume();
+            _state = BatchRunState.Running;
+            var channel = Channel.CreateBounded<BatchItem>(
+                new BoundedChannelOptions(QueueCapacity)
                 {
                     SingleWriter = true,
-                    SingleReader = concurrency == 1
+                    SingleReader = concurrency == 1,
+                    FullMode = BoundedChannelFullMode.Wait
                 });
-
-            foreach (var item in batchItems)
-            {
-                await channel.Writer.WriteAsync(item, CancellationToken.None)
-                    .ConfigureAwait(false);
-            }
-
-            channel.Writer.Complete();
+            Volatile.Write(ref _activeReader, channel.Reader);
             var workers = Enumerable
                 .Range(0, concurrency)
-                .Select(_ => RunWorkerAsync(
-                    channel.Reader,
-                    requestSnapshot,
-                    results,
-                    completedPaths,
-                    progress,
-                    cancellationToken))
+                .Select(_ => Task.Run(async () =>
+                {
+                    try
+                    {
+                        await RunWorkerAsync(
+                            channel.Reader, requestSnapshot, counts, progress, stop.Token)
+                            .ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // A failing consumer must unblock a producer waiting on a full channel.
+                        stop.Cancel();
+                        throw;
+                    }
+                }))
                 .ToArray();
 
+            Exception? producerError = null;
+            try
+            {
+                using var enumerator = items.GetEnumerator();
+                while (!stop.IsCancellationRequested && enumerator.MoveNext())
+                {
+                    var item = enumerator.Current;
+                    enumerated++;
+                    try
+                    {
+                        await channel.Writer.WriteAsync(item, stop.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (stop.IsCancellationRequested)
+                    {
+                        ReportCancelled(item, counts, progress);
+                        break;
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                producerError = exception;
+                stop.Cancel();
+            }
+            finally
+            {
+                channel.Writer.TryComplete();
+            }
+
             await Task.WhenAll(workers).ConfigureAwait(false);
+            if (producerError is not null)
+            {
+                ExceptionDispatchInfo.Capture(producerError).Throw();
+            }
+
             if (cancellationToken.IsCancellationRequested)
             {
-                foreach (var item in batchItems.Where(
-                             item => !completedPaths.ContainsKey(item.SourcePath)))
+                while (channel.Reader.TryRead(out var item))
                 {
-                    var result = ImageProcessingResult.Cancelled(item.SourcePath);
-                    results.Add(result);
-                    completedPaths.TryAdd(item.SourcePath, 0);
-                    progress?.Report(ToBatchItem(item.SourcePath, result));
+                    ReportCancelled(item, counts, progress);
+                }
+
+                // Indexed inputs can retain per-item cancellation reports without resuming
+                // a lazy producer after cancellation.
+                if (items is IReadOnlyList<BatchItem> list)
+                {
+                    for (var index = enumerated; index < list.Count; index++)
+                    {
+                        ReportCancelled(list[index], counts, progress);
+                    }
                 }
             }
 
-            var summary = BuildSummary(batchItems.Length, results, cancellationToken);
+            var summary = BuildSummary(knownTotal ?? enumerated, counts, cancellationToken);
             _state = summary.State;
+            Trace.WriteLine(
+                $"batch.completed workers={concurrency} queue.capacity={QueueCapacity} " +
+                $"queue.length={QueueLength} total={summary.Total} state={summary.State}");
             return summary;
         }
         finally
         {
+            Volatile.Write(ref _activeReader, null);
             _pauseGate.Resume();
             Interlocked.Exchange(ref _isRunning, 0);
         }
@@ -126,8 +189,7 @@ public sealed class BatchTaskCoordinator
     private async Task RunWorkerAsync(
         ChannelReader<BatchItem> reader,
         ProcessingRequest request,
-        ConcurrentBag<ImageProcessingResult> results,
-        ConcurrentDictionary<string, byte> completedPaths,
+        ResultCounts counts,
         IProgress<BatchItem>? progress,
         CancellationToken cancellationToken)
     {
@@ -140,6 +202,9 @@ public sealed class BatchTaskCoordinator
                 {
                     return;
                 }
+
+                await _pauseGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -151,14 +216,14 @@ public sealed class BatchTaskCoordinator
                 continue;
             }
 
-            progress?.Report(item with { Status = BatchItemStatus.Processing });
             ImageProcessingResult result;
+            var started = Stopwatch.GetTimestamp();
             try
             {
-                result = await Task.Run(
-                        () => _process(item, request, cancellationToken),
-                        cancellationToken)
-                    .ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                progress?.Report(item with { Status = BatchItemStatus.Processing });
+                cancellationToken.ThrowIfCancellationRequested();
+                result = await _process(item, request, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -172,27 +237,23 @@ public sealed class BatchTaskCoordinator
                     exception.Message);
             }
 
-            results.Add(result);
-            completedPaths.TryAdd(item.SourcePath, 0);
+            counts.Add(result.Status);
             progress?.Report(ToBatchItem(item.SourcePath, result));
+            Trace.WriteLine(
+                $"batch.item stage=processing duration.ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1} " +
+                $"queue.length={reader.Count} status={result.Status}");
         }
     }
 
     private static BatchSummary BuildSummary(
         int total,
-        IEnumerable<ImageProcessingResult> results,
+        ResultCounts counts,
         CancellationToken cancellationToken)
     {
-        var resultArray = results.ToArray();
-        var completed = resultArray.Count(
-            result => result.Status == ImageProcessingStatus.Completed);
-        var unmet = resultArray.Count(
-            result => result.Status == ImageProcessingStatus.Unmet);
-        var failed = resultArray.Count(
-            result => result.Status == ImageProcessingStatus.Failed);
-        var explicitlyCancelled = resultArray.Count(
-            result => result.Status == ImageProcessingStatus.Cancelled);
-        var cancelled = explicitlyCancelled + Math.Max(0, total - resultArray.Length);
+        var completed = counts.Completed;
+        var unmet = counts.Unmet;
+        var failed = counts.Failed;
+        var cancelled = Math.Max(0, total - completed - unmet - failed);
 
         var state = cancellationToken.IsCancellationRequested || cancelled > 0
             ? BatchRunState.Cancelled
@@ -201,6 +262,36 @@ public sealed class BatchTaskCoordinator
                 : BatchRunState.Completed;
 
         return new BatchSummary(state, total, completed, unmet, failed, cancelled);
+    }
+
+    private static void ReportCancelled(
+        BatchItem item, ResultCounts counts, IProgress<BatchItem>? progress)
+    {
+        counts.Add(ImageProcessingStatus.Cancelled);
+        progress?.Report(ToBatchItem(item.SourcePath, ImageProcessingResult.Cancelled(item.SourcePath)));
+    }
+
+    private sealed class ResultCounts
+    {
+        public int Completed;
+        public int Unmet;
+        public int Failed;
+
+        public void Add(ImageProcessingStatus status)
+        {
+            switch (status)
+            {
+                case ImageProcessingStatus.Completed:
+                    Interlocked.Increment(ref Completed);
+                    break;
+                case ImageProcessingStatus.Unmet:
+                    Interlocked.Increment(ref Unmet);
+                    break;
+                case ImageProcessingStatus.Failed:
+                    Interlocked.Increment(ref Failed);
+                    break;
+            }
+        }
     }
 
     private static BatchItem ToBatchItem(
@@ -227,6 +318,36 @@ public sealed class BatchTaskCoordinator
                 nameof(workerCount),
                 "并发数只能是自动、1、2 或 4。")
         };
+
+    private int LimitWorkersByMemory(
+        int requestedWorkers, PixelSize? maximumPixelSize, ProcessingRequest request)
+    {
+        // The largest-area entry does not bound every image's aspect ratio.
+        // Padding and single-axis upscaling therefore need a conservative limit.
+        if (request.AspectRatio.Mode == AspectRatioMode.Canvas ||
+            request.Resize is { Enabled: true, AllowUpscale: true } upscale &&
+            (upscale.Width is null || upscale.Height is null))
+        {
+            return 1;
+        }
+
+        var pixels = maximumPixelSize is { Width: > 0, Height: > 0 } size
+            ? (long)size.Width * size.Height
+            : ImageResourceBudget.Default.MaxPixels;
+        if (request.Resize is { Enabled: true, Width: > 0, Height: > 0 } resize)
+        {
+            pixels = Math.Max(pixels, (long)resize.Width.Value * resize.Height.Value);
+        }
+
+        // Allow room for decoded pixels, transforms and encoder candidates. Keep three
+        // quarters of the reported memory budget for the host, native caches and runtime.
+        const long overhead = 64L * 1024 * 1024;
+        var bytesPerItem = pixels > (long.MaxValue - overhead) / 32
+            ? long.MaxValue
+            : pixels * 32 + overhead;
+        var budget = Math.Max(0, _availableMemoryBytes()) / 4;
+        return (int)Math.Clamp(budget / bytesPerItem, 1, requestedWorkers);
+    }
 
     private static ProcessingRequest CloneRequest(ProcessingRequest request) =>
         request with

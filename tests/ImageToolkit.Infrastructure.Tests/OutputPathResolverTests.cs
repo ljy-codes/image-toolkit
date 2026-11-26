@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text;
 using ImageToolkit.Domain.Enums;
 using ImageToolkit.Domain.Models;
 using ImageToolkit.Domain.Options;
@@ -7,6 +9,7 @@ namespace ImageToolkit.Infrastructure.Tests;
 
 public sealed class OutputPathResolverTests : IDisposable
 {
+    private const string ReservationSuffix = ".imagetoolkit-reservation";
     private readonly string _directory =
         Path.Combine(Path.GetTempPath(), "ImageToolkitTests", Guid.NewGuid().ToString("N"));
 
@@ -19,7 +22,8 @@ public sealed class OutputPathResolverTests : IDisposable
         var result = new OutputPathResolver().Resolve(source, OutputOptions.Default, ".jpg");
 
         Assert.Equal(Path.Combine(_directory, "photo-已处理.jpg"), result);
-        Assert.True(File.Exists(result));
+        Assert.False(File.Exists(result));
+        Assert.True(File.Exists(result + ReservationSuffix));
     }
 
     [Fact]
@@ -52,7 +56,8 @@ public sealed class OutputPathResolverTests : IDisposable
         Assert.Equal(
             Path.Combine(_directory, "图集-已处理", "子目录", "photo.png"),
             result);
-        Assert.True(File.Exists(result));
+        Assert.False(File.Exists(result));
+        Assert.True(File.Exists(result + ReservationSuffix));
     }
 
     [Theory]
@@ -86,7 +91,122 @@ public sealed class OutputPathResolverTests : IDisposable
         var result = new OutputPathResolver().Resolve(source, options, ".png");
 
         Assert.Equal(Path.Combine(outputDirectory, "photo-已处理.png"), result);
-        Assert.True(File.Exists(result));
+        Assert.False(File.Exists(result));
+        Assert.True(File.Exists(result + ReservationSuffix));
+    }
+
+    [Fact]
+    public void Stale_application_reservation_is_reclaimed_without_removing_user_empty_files()
+    {
+        Directory.CreateDirectory(_directory);
+        var source = CreateSource("photo.jpg");
+        var userEmpty = Path.Combine(_directory, "photo-已处理.jpg");
+        File.WriteAllBytes(userEmpty, []);
+        var target = Path.Combine(_directory, "photo-已处理-2.jpg");
+        File.WriteAllText(
+            target + ReservationSuffix,
+            $"ImageToolkit.OutputReservation.v1\n{int.MaxValue}\n1\n{Guid.NewGuid():N}");
+        var unrelated = Path.Combine(_directory, "user.tmp");
+        File.WriteAllBytes(unrelated, []);
+        var unknownMarker = Path.Combine(_directory, "user.jpg") + ReservationSuffix;
+        File.WriteAllText(unknownMarker, "user data");
+
+        var resolved = new OutputPathResolver().Resolve(source, OutputOptions.Default, ".jpg");
+
+        Assert.Equal(target, resolved);
+        Assert.True(File.Exists(userEmpty));
+        Assert.Equal(0, new FileInfo(userEmpty).Length);
+        Assert.True(File.Exists(unrelated));
+        Assert.Equal("user data", File.ReadAllText(unknownMarker));
+        Assert.Contains(
+            $"\n{Environment.ProcessId}\n",
+            File.ReadAllText(resolved + ReservationSuffix));
+    }
+
+    [Fact]
+    public void Another_resolver_does_not_reclaim_a_live_reservation()
+    {
+        Directory.CreateDirectory(_directory);
+        var source = CreateSource("photo.jpg");
+        var first = new OutputPathResolver().Resolve(source, OutputOptions.Default, ".jpg");
+
+        var second = new OutputPathResolver().Resolve(source, OutputOptions.Default, ".jpg");
+
+        Assert.NotEqual(first, second);
+        Assert.True(File.Exists(first + ReservationSuffix));
+        Assert.True(File.Exists(second + ReservationSuffix));
+        Assert.False(File.Exists(first));
+        Assert.False(File.Exists(second));
+    }
+
+    [Fact]
+    public async Task Other_process_reservation_survives_until_its_owner_exits()
+    {
+        Directory.CreateDirectory(_directory);
+        var source = CreateSource("photo.jpg");
+        var target = Path.Combine(_directory, "photo-已处理.jpg");
+        var marker = target + ReservationSuffix;
+        var ready = Path.Combine(_directory, "ready");
+        var stop = Path.Combine(_directory, "stop");
+        const string script = """
+            $marker = $env:IMAGETOOLKIT_TEST_MARKER
+            $start = (Get-Process -Id $PID).StartTime.ToUniversalTime().Ticks
+            $token = [Guid]::NewGuid().ToString('N')
+            [IO.File]::WriteAllText($marker, "ImageToolkit.OutputReservation.v1`n$PID`n$start`n$token")
+            $handle = [IO.File]::Open($marker, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+            try {
+                [IO.File]::WriteAllText($env:IMAGETOOLKIT_TEST_READY, 'ready')
+                while (!(Test-Path -LiteralPath $env:IMAGETOOLKIT_TEST_STOP)) {
+                    Start-Sleep -Milliseconds 25
+                }
+            } finally { $handle.Dispose() }
+            """;
+        var startInfo = new ProcessStartInfo("powershell.exe")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        startInfo.ArgumentList.Add("-NoProfile");
+        startInfo.ArgumentList.Add("-NonInteractive");
+        startInfo.ArgumentList.Add("-EncodedCommand");
+        startInfo.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(script)));
+        startInfo.Environment["IMAGETOOLKIT_TEST_MARKER"] = marker;
+        startInfo.Environment["IMAGETOOLKIT_TEST_READY"] = ready;
+        startInfo.Environment["IMAGETOOLKIT_TEST_STOP"] = stop;
+        using var owner = Process.Start(startInfo)!;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            while (!File.Exists(ready))
+            {
+                await Task.Delay(25, timeout.Token);
+            }
+
+            var originalMarker = await File.ReadAllTextAsync(marker);
+            var reserved = new OutputPathResolver().Resolve(source, OutputOptions.Default, ".jpg");
+            Assert.Equal(Path.Combine(_directory, "photo-已处理-2.jpg"), reserved);
+            Assert.Equal(originalMarker, await File.ReadAllTextAsync(marker));
+            new OutputPathResolver().ReleaseReservation(target); // Not owned by this process.
+            Assert.True(File.Exists(marker));
+        }
+        finally
+        {
+            await File.WriteAllTextAsync(stop, "stop");
+            try
+            {
+                await owner.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally
+            {
+                if (!owner.HasExited)
+                {
+                    owner.Kill(entireProcessTree: true);
+                    await owner.WaitForExitAsync();
+                }
+            }
+        }
+
+        Assert.Equal(target, new OutputPathResolver().Resolve(source, OutputOptions.Default, ".jpg"));
     }
 
     [Fact]
@@ -106,6 +226,13 @@ public sealed class OutputPathResolverTests : IDisposable
     {
         if (Directory.Exists(_directory))
         {
+            foreach (var marker in Directory.EnumerateFiles(
+                         _directory, "*" + ReservationSuffix, SearchOption.AllDirectories))
+            {
+                // Release through the public ownership boundary; never delete a live marker by hand.
+                new OutputPathResolver().ReleaseReservation(marker[..^ReservationSuffix.Length]);
+            }
+
             Directory.Delete(_directory, true);
         }
     }

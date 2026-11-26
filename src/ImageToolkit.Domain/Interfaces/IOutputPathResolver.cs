@@ -5,6 +5,12 @@ namespace ImageToolkit.Domain.Interfaces;
 
 public interface IOutputPathResolver
 {
+    IDisposable? CaptureReservation(string outputPath) => null;
+
+    void ReleaseReservation(string outputPath)
+    {
+    }
+
     string Resolve(string sourcePath, OutputOptions options, string outputExtension);
 
     string Resolve(

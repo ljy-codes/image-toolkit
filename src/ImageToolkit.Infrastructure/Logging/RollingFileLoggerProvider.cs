@@ -15,6 +15,13 @@ public sealed class RollingFileLoggerProvider :
     private readonly Task _writerTask;
     private DateOnly? _lastCleanupDate;
     private int _disposed;
+    private long _droppedLogCount;
+    private long _fileOpenCount;
+
+    public int QueueCapacity => 1024;
+    public int QueueLength => _entries.Reader.Count;
+    public long DroppedLogCount => Interlocked.Read(ref _droppedLogCount);
+    public long FileOpenCount => Interlocked.Read(ref _fileOpenCount);
 
     public RollingFileLoggerProvider(
         string logDirectory,
@@ -36,11 +43,12 @@ public sealed class RollingFileLoggerProvider :
         }
 
         TryDeleteExpiredLogs();
-        _entries = Channel.CreateUnbounded<LogEntry>(
-            new UnboundedChannelOptions
+        _entries = Channel.CreateBounded<LogEntry>(
+            new BoundedChannelOptions(QueueCapacity)
             {
                 SingleReader = true,
-                SingleWriter = false
+                SingleWriter = false,
+                FullMode = BoundedChannelFullMode.Wait
             });
         _writerTask = WriteLoopAsync();
     }
@@ -53,12 +61,11 @@ public sealed class RollingFileLoggerProvider :
 
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
-            return;
+            _entries.Writer.TryComplete();
         }
 
-        _entries.Writer.TryComplete();
         try
         {
             await _writerTask.ConfigureAwait(false);
@@ -83,7 +90,7 @@ public sealed class RollingFileLoggerProvider :
             return;
         }
 
-        _entries.Writer.TryWrite(new LogEntry(
+        if (!_entries.Writer.TryWrite(new LogEntry(
             DateTimeOffset.Now,
             category,
             level,
@@ -91,35 +98,85 @@ public sealed class RollingFileLoggerProvider :
             Redact(message),
             exception is null
                 ? null
-                : $"{exception.GetType().Name}: {Redact(exception.Message)}"));
+                : $"{exception.GetType().Name}: {Redact(exception.Message)}")))
+        {
+            Interlocked.Increment(ref _droppedLogCount);
+        }
     }
 
     private async Task WriteLoopAsync()
     {
-        await foreach (var entry in _entries.Reader.ReadAllAsync())
+        StreamWriter? writer = null;
+        DateOnly? openDate = null;
+        try
         {
-            try
+            while (await _entries.Reader.WaitToReadAsync().ConfigureAwait(false))
             {
-                var path = Path.Combine(
-                    _logDirectory,
-                    $"ImageToolkit-{entry.Timestamp:yyyyMMdd}.log");
-                var line = Format(entry);
-                await File.AppendAllTextAsync(
-                    path,
-                    line,
-                    new UTF8Encoding(false)).ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                Trace.WriteLine($"日志写入失败，已丢弃当前记录：{exception}");
-                continue;
-            }
+                var batchCount = 0;
+                try
+                {
+                    while (batchCount < 64 && _entries.Reader.TryRead(out var entry))
+                    {
+                        batchCount++;
+                        var entryDate = DateOnly.FromDateTime(entry.Timestamp.LocalDateTime);
+                        if (writer is null || openDate != entryDate)
+                        {
+                            await CloseWriterAsync(writer).ConfigureAwait(false);
+                            writer = null;
+                            var path = Path.Combine(
+                                _logDirectory, $"ImageToolkit-{entry.Timestamp:yyyyMMdd}.log");
+                            var stream = new FileStream(
+                                path, FileMode.Append, FileAccess.Write, FileShare.Read,
+                                16384, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                            writer = new StreamWriter(stream, new UTF8Encoding(false), 16384);
+                            Interlocked.Increment(ref _fileOpenCount);
+                            openDate = entryDate;
+                        }
 
-            var entryDate = DateOnly.FromDateTime(entry.Timestamp.LocalDateTime);
-            if (_lastCleanupDate != entryDate && TryDeleteExpiredLogs())
-            {
-                _lastCleanupDate = entryDate;
+                        await writer.WriteAsync(Format(entry)).ConfigureAwait(false);
+                    }
+
+                    if (writer is not null)
+                    {
+                        await writer.FlushAsync().ConfigureAwait(false);
+                    }
+
+                    if (_lastCleanupDate != openDate && TryDeleteExpiredLogs())
+                    {
+                        _lastCleanupDate = openDate;
+                    }
+                }
+                catch (Exception exception)
+                {
+                    Interlocked.Add(ref _droppedLogCount, batchCount);
+                    Trace.WriteLine($"日志批量写入失败 dropped={DroppedLogCount}：{exception}");
+                    await CloseWriterAsync(writer).ConfigureAwait(false);
+                    writer = null;
+                    openDate = null;
+                }
             }
+        }
+        finally
+        {
+            await CloseWriterAsync(writer).ConfigureAwait(false);
+            Trace.WriteLine($"logging.stopped dropped={DroppedLogCount} queue.length={QueueLength}");
+        }
+    }
+
+    private static async Task CloseWriterAsync(StreamWriter? writer)
+    {
+        if (writer is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await writer.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"关闭日志文件失败：{exception}");
         }
     }
 

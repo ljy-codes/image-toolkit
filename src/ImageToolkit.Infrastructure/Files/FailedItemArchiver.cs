@@ -1,4 +1,5 @@
 using System.Text;
+using System.Diagnostics;
 using ImageToolkit.Domain.Enums;
 using ImageToolkit.Domain.Interfaces;
 using ImageToolkit.Domain.Models;
@@ -28,8 +29,49 @@ public sealed class FailedItemArchiver : IFailedItemArchiver, IDisposable
         var destinationDirectory = Path.GetDirectoryName(destination)
             ?? throw new InvalidOperationException("失败文件路径缺少目录。");
         Directory.CreateDirectory(destinationDirectory);
-        destination = ReserveCopyPath(destination);
-        File.Copy(entry.SourcePath, destination, false);
+        var temporaryPath = destination + $".tmp-{Guid.NewGuid():N}";
+        var started = Stopwatch.GetTimestamp();
+        try
+        {
+            await using (var source = new FileStream(
+                             entry.SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read,
+                             131072, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            await using (var target = new FileStream(
+                             temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                             131072, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            {
+                var expectedLength = source.Length;
+                await source.CopyToAsync(target, 131072, cancellationToken).ConfigureAwait(false);
+                await target.FlushAsync(cancellationToken).ConfigureAwait(false);
+                target.Flush(true);
+                if (source.Length != expectedLength || target.Length != expectedLength)
+                {
+                    throw new IOException("失败文件归档长度校验失败。");
+                }
+            }
+
+            var originalDestination = destination;
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                destination = ReserveCopyPath(originalDestination);
+                try
+                {
+                    File.Move(temporaryPath, destination, overwrite: false);
+                    break;
+                }
+                catch (IOException) when (File.Exists(destination))
+                {
+                    // A concurrent archive published this name; choose the next suffix.
+                }
+            }
+        }
+        finally
+        {
+            File.Delete(temporaryPath);
+            Trace.WriteLine(
+                $"archive.copy duration.ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}");
+        }
 
         await _reportLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try

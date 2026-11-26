@@ -15,9 +15,8 @@ public sealed class AtomicFileWriter : IAtomicFileWriter
         ArgumentNullException.ThrowIfNull(validate);
         cancellationToken.ThrowIfCancellationRequested();
 
-        EnsureEmptyReservation(targetPath);
-        var temporaryPath = CreateTemporaryPath(targetPath);
-        var completed = false;
+        var reservation = OutputReservation.Claim(targetPath);
+        var temporaryPath = OutputReservation.TemporaryPath(targetPath, reservation.Token);
 
         try
         {
@@ -32,15 +31,17 @@ public sealed class AtomicFileWriter : IAtomicFileWriter
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            File.Move(temporaryPath, targetPath, true);
-            completed = true;
+            File.Move(temporaryPath, targetPath, overwrite: false);
         }
         finally
         {
-            DeleteIfExists(temporaryPath);
-            if (!completed && File.Exists(targetPath) && new FileInfo(targetPath).Length == 0)
+            try
             {
-                DeleteIfExists(targetPath);
+                DeleteIfExists(temporaryPath);
+            }
+            finally
+            {
+                reservation.Dispose();
             }
         }
     }
@@ -103,24 +104,6 @@ public sealed class AtomicFileWriter : IAtomicFileWriter
         await write(stream).ConfigureAwait(false);
         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
         stream.Flush(true);
-    }
-
-    private static void EnsureEmptyReservation(string targetPath)
-    {
-        if (!File.Exists(targetPath))
-        {
-            using var reservation = new FileStream(
-                targetPath,
-                FileMode.CreateNew,
-                FileAccess.Write,
-                FileShare.None);
-            return;
-        }
-
-        if (new FileInfo(targetPath).Length != 0)
-        {
-            throw new IOException("输出路径已被其他文件占用。");
-        }
     }
 
     private static string CreateTemporaryPath(string targetPath)

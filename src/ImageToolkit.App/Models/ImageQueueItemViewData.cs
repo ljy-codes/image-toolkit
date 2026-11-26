@@ -10,13 +10,15 @@ public sealed partial class ImageQueueItemViewData : ObservableObject
         string fileName,
         string dimensions,
         string sizeText,
-        ImageImportEntry? importEntry = null)
+        ImageImportEntry? importEntry = null,
+        PixelSize? pixelSize = null)
     {
         SourcePath = sourcePath;
         FileName = fileName;
         Dimensions = dimensions;
         SizeText = sizeText;
         ImportEntry = importEntry ?? ImageImportEntry.FromFile(sourcePath);
+        PixelSize = pixelSize;
     }
 
     public string SourcePath { get; }
@@ -28,6 +30,8 @@ public sealed partial class ImageQueueItemViewData : ObservableObject
     public string SizeText { get; }
 
     public ImageImportEntry ImportEntry { get; }
+
+    public PixelSize? PixelSize { get; }
 
     [ObservableProperty]
     private string _status = "等待";

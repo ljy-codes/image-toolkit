@@ -72,12 +72,11 @@ public sealed class ImageFileDiscovery : IImageFileDiscovery
             }
         }
 
-        return Task.FromResult(new ImageImportResult(
-            entries.Keys.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray(),
-            rejected,
+        return Task.FromResult(ImageImportResult.FromEntries(
             entries.Values
                 .OrderBy(entry => entry.SourcePath, StringComparer.OrdinalIgnoreCase)
-                .ToArray()));
+                .ToArray(),
+            rejected));
     }
 
     private static void DiscoverDirectory(
@@ -98,6 +97,7 @@ public sealed class ImageFileDiscovery : IImageFileDiscovery
             {
                 foreach (var file in Directory.EnumerateFiles(directory))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     AddFile(
                         ImageImportEntry.FromFolder(root, file),
                         entries,
@@ -111,6 +111,13 @@ public sealed class ImageFileDiscovery : IImageFileDiscovery
 
                 foreach (var child in Directory.EnumerateDirectories(directory))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        rejected.Add(new RejectedPath(child, "跳过目录链接，避免重复扫描。"));
+                        continue;
+                    }
+
                     directories.Push(child);
                 }
             }

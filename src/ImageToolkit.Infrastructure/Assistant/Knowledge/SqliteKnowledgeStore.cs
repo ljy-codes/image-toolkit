@@ -128,23 +128,30 @@ public sealed class SqliteKnowledgeStore : IKnowledgeStore
             using var connection = Open(create: false, cancellationToken);
             if (connection == null)
                 return [];
+            // SQLite's built-in lower()/NOCASE only folds ASCII. Keep the
+            // existing Unicode OrdinalIgnoreCase contract inside SQL.
+            connection.CreateFunction<string, string, bool>(
+                "ordinal_contains",
+                static (text, search) => text.Contains(search, StringComparison.OrdinalIgnoreCase),
+                isDeterministic: true);
             using var command = connection.CreateCommand();
             command.CommandText = """
                 SELECT t.id, t.kind, t.normalized, min(e.occurred_utc_ticks) AS first_seen,
                     max(e.occurred_utc_ticks) AS last_seen, count(*)
                 FROM knowledge_texts t JOIN knowledge_events e ON e.text_id=t.id
-                WHERE t.kind<>3 OR e.occurred_utc_ticks >= $cutoff
-                GROUP BY t.id ORDER BY last_seen DESC, t.id DESC;
+                WHERE (t.kind<>3 OR e.occurred_utc_ticks >= $cutoff)
+                    AND ($query IS NULL OR ordinal_contains(t.normalized, $query))
+                GROUP BY t.id ORDER BY last_seen DESC, t.id DESC LIMIT $limit;
                 """;
             command.Parameters.AddWithValue("$cutoff", clock().AddDays(-30).UtcTicks);
+            command.Parameters.AddWithValue("$query", (object?)needle ?? DBNull.Value);
+            command.Parameters.AddWithValue("$limit", Math.Min(limit, MaximumTexts));
             using var reader = command.ExecuteReader();
             var entries = new List<KnowledgeEntry>();
             while (reader.Read())
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var text = reader.GetString(2);
-                if (needle != null && !text.Contains(needle, StringComparison.OrdinalIgnoreCase))
-                    continue;
                 var kind = (KnowledgeKind)reader.GetInt32(1);
                 var count = reader.GetInt64(5);
                 var label = kind switch
@@ -158,8 +165,6 @@ public sealed class SqliteKnowledgeStore : IKnowledgeStore
                     $"{label}（记录 {count.ToString(CultureInfo.InvariantCulture)} 次）：{text}",
                     new DateTimeOffset(reader.GetInt64(3), TimeSpan.Zero),
                     new DateTimeOffset(reader.GetInt64(4), TimeSpan.Zero), count));
-                if (entries.Count >= Math.Min(limit, MaximumTexts))
-                    break;
             }
             return entries;
         }, cancellationToken);

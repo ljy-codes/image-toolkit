@@ -504,11 +504,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 // offline worker releases memory. Preserve that pause at the start boundary.
                 await _batchStartGate.WaitAsync(_batchCancellation.Token);
                 summary = await _coordinator.RunAsync(
-                    itemsToRun.Select(item => BatchItem.Waiting(item.SourcePath)),
+                    new QueuedBatchItems(itemsToRun),
                     request,
                     0,
                     progress,
-                    _batchCancellation.Token);
+                    _batchCancellation.Token,
+                    ResolveMaximumPixelSize(itemsToRun));
             }
             completedSummary = summary;
             Progress.StatusText = summary.State switch
@@ -642,7 +643,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     metadata.FileName,
                     $"{metadata.PixelSize.Width} × {metadata.PixelSize.Height}",
                     FormatFileSize(metadata.SizeBytes),
-                    entry));
+                    entry,
+                    metadata.PixelSize));
             }
             catch (Exception exception)
             {
@@ -706,8 +708,23 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     partial void OnIsRunningChanged(bool value)
     {
+        AiBackgroundRemoval.IsProcessing = value;
         OnPropertyChanged(nameof(HasActiveWork));
         NotifyCommandStates();
+    }
+
+    private static PixelSize? ResolveMaximumPixelSize(IReadOnlyList<ImageQueueItemViewData> items)
+    {
+        PixelSize? maximum = null;
+        foreach (var item in items)
+        {
+            if (item.PixelSize is not { Width: > 0, Height: > 0 } size)
+                return null;
+            if (maximum is null || (long)size.Width * size.Height >
+                (long)maximum.Value.Width * maximum.Value.Height)
+                maximum = size;
+        }
+        return maximum;
     }
 
     partial void OnHasCompletedBatchChanged(bool value)

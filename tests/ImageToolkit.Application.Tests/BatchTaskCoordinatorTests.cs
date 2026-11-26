@@ -6,6 +6,251 @@ namespace ImageToolkit.Application.Tests;
 
 public sealed class BatchTaskCoordinatorTests
 {
+    [Theory]
+    [InlineData(1, 4)]
+    [InlineData(2, 4)]
+    [InlineData(4, 8)]
+    public async Task Producer_waits_when_workers_and_bounded_queue_are_full(
+        int workers,
+        int capacity)
+    {
+        var enumerated = 0;
+        var started = 0;
+        var allWorkersStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        IEnumerable<BatchItem> Items()
+        {
+            for (var index = 0; index < 100; index++)
+            {
+                Interlocked.Increment(ref enumerated);
+                yield return BatchItem.Waiting($"{index}.jpg");
+            }
+        }
+
+        var coordinator = new BatchTaskCoordinator(async (item, _, _) =>
+        {
+            if (Interlocked.Increment(ref started) == workers)
+            {
+                allWorkersStarted.TrySetResult();
+            }
+
+            await release.Task;
+            return ImageProcessingResult.Completed(item.SourcePath, item.SourcePath + ".out", 1);
+        }, () => 64L * 1024 * 1024 * 1024);
+        var run = coordinator.RunAsync(
+            Items(), ProcessingRequest.Default, workers, null, CancellationToken.None);
+        try
+        {
+            await allWorkersStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Task.Delay(100);
+            // One item may already have been pulled from the enumerable by the waiting producer.
+            Assert.InRange(Volatile.Read(ref enumerated), workers, workers + capacity + 1);
+            Assert.Equal(capacity, coordinator.QueueCapacity);
+            Assert.Equal(capacity, coordinator.QueueLength);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await run.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [Fact]
+    public async Task Cancellation_stops_lazy_production_and_never_starts_another_item()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var enumerated = 0;
+        var started = 0;
+        IEnumerable<BatchItem> Items()
+        {
+            for (var index = 0; index < 100; index++)
+            {
+                Interlocked.Increment(ref enumerated);
+                yield return BatchItem.Waiting($"{index}.jpg");
+            }
+        }
+
+        var coordinator = new BatchTaskCoordinator((item, _, _) =>
+        {
+            Interlocked.Increment(ref started);
+            cancellation.Cancel();
+            return Task.FromResult(ImageProcessingResult.Cancelled(item.SourcePath));
+        });
+
+        var summary = await coordinator.RunAsync(
+            Items(), ProcessingRequest.Default, 1, null, cancellation.Token)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, started);
+        Assert.InRange(enumerated, 1, 6);
+        Assert.Equal(BatchRunState.Cancelled, summary.State);
+        Assert.Equal(summary.Total, summary.Cancelled);
+    }
+
+    [Fact]
+    public async Task Invalid_worker_count_does_not_leave_coordinator_running()
+    {
+        var coordinator = new BatchTaskCoordinator((item, _, _) =>
+            Task.FromResult(ImageProcessingResult.Completed(item.SourcePath, "out", 1)));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            coordinator.RunAsync([], ProcessingRequest.Default, 3, null, CancellationToken.None));
+
+        var summary = await coordinator.RunAsync(
+            [BatchItem.Waiting("1.jpg")], ProcessingRequest.Default, 1, null, CancellationToken.None);
+
+        Assert.Equal(1, summary.Completed);
+    }
+
+    [Theory]
+    [InlineData(BackgroundRemovalMode.Automatic)]
+    [InlineData(BackgroundRemovalMode.Portrait)]
+    [InlineData(BackgroundRemovalMode.GeneralObject)]
+    public async Task Ai_requests_serialize_entire_processing_before_decoding_the_next_image(
+        BackgroundRemovalMode mode)
+    {
+        var started = 0;
+        var firstStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var coordinator = new BatchTaskCoordinator(async (item, _, _) =>
+        {
+            Interlocked.Increment(ref started);
+            firstStarted.TrySetResult();
+            await release.Task;
+            return ImageProcessingResult.Completed(item.SourcePath, "out", 1);
+        });
+        var request = ProcessingRequest.Default with
+        {
+            AiBackgroundRemoval = ProcessingRequest.Default.AiBackgroundRemoval with { Mode = mode }
+        };
+
+        var run = coordinator.RunAsync(
+            Enumerable.Range(0, 20).Select(index => BatchItem.Waiting($"{index}.jpg")),
+            request, 4, null, CancellationToken.None);
+        try
+        {
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Task.Delay(150);
+            Assert.Equal(1, Volatile.Read(ref started));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await run.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [Theory]
+    [InlineData(2000, 2000, 4)]
+    [InlineData(10000, 6000, 1)]
+    [InlineData(int.MaxValue, int.MaxValue, 1)]
+    public async Task Maximum_queue_pixel_size_limits_workers_using_available_memory(
+        int width, int height, int expectedWorkers)
+    {
+        var started = 0;
+        var firstStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var coordinator = new BatchTaskCoordinator(async (item, _, _) =>
+        {
+            Interlocked.Increment(ref started);
+            firstStarted.TrySetResult();
+            await release.Task;
+            return ImageProcessingResult.Completed(item.SourcePath, "out", 1);
+        }, () => 4L * 1024 * 1024 * 1024);
+        var run = coordinator.RunAsync(
+            Enumerable.Range(0, 20).Select(index => BatchItem.Waiting($"{index}.jpg")),
+            ProcessingRequest.Default, 4, null, CancellationToken.None, new PixelSize(width, height));
+        try
+        {
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Task.Delay(150);
+            Assert.Equal(expectedWorkers, Volatile.Read(ref started));
+            Assert.Equal(expectedWorkers, coordinator.EffectiveWorkerCount);
+            Assert.Equal(Math.Max(4, expectedWorkers * 2), coordinator.QueueCapacity);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await run.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [Theory]
+    [InlineData(AspectRatioMode.Canvas, null, null, false, 1)]
+    [InlineData(AspectRatioMode.Canvas, 1000, 1000, false, 1)]
+    [InlineData(AspectRatioMode.Original, 6000, null, true, 1)]
+    [InlineData(AspectRatioMode.Original, null, 6000, true, 1)]
+    [InlineData(AspectRatioMode.Crop, 6000, null, true, 1)]
+    [InlineData(AspectRatioMode.Crop, null, 6000, true, 1)]
+    [InlineData(AspectRatioMode.Original, null, null, false, 4)]
+    [InlineData(AspectRatioMode.Crop, null, null, false, 4)]
+    [InlineData(AspectRatioMode.Original, 1000, null, false, 4)]
+    [InlineData(AspectRatioMode.Original, null, 1000, false, 4)]
+    [InlineData(AspectRatioMode.Crop, 1000, null, false, 4)]
+    [InlineData(AspectRatioMode.Crop, null, 1000, false, 4)]
+    [InlineData(AspectRatioMode.Original, 1000, 1000, true, 4)]
+    [InlineData(AspectRatioMode.Original, 6000, 6000, true, 1)]
+    public async Task Geometry_requests_limit_workers_without_disabling_safe_parallelism(
+        AspectRatioMode mode,
+        int? width,
+        int? height,
+        bool allowUpscale,
+        int expectedWorkers)
+    {
+        var started = 0;
+        var expectedWorkersStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var coordinator = new BatchTaskCoordinator(async (item, _, _) =>
+        {
+            if (Interlocked.Increment(ref started) == expectedWorkers)
+            {
+                expectedWorkersStarted.TrySetResult();
+            }
+
+            await release.Task;
+            return ImageProcessingResult.Completed(item.SourcePath, "out", 1);
+        }, () => 4L * 1024 * 1024 * 1024);
+        var request = ProcessingRequest.Default with
+        {
+            AspectRatio = ProcessingRequest.Default.AspectRatio with { Mode = mode },
+            Resize = ProcessingRequest.Default.Resize with
+            {
+                Enabled = width is not null || height is not null,
+                Width = width,
+                Height = height,
+                AllowUpscale = allowUpscale
+            }
+        };
+        // The largest-area entry does not bound the other entries' aspect ratios.
+        var items = Enumerable.Range(0, 20)
+            .Select(index => BatchItem.Waiting($"{index}.jpg"))
+            .ToArray();
+        var run = coordinator.RunAsync(
+            items, request, 4, null, CancellationToken.None, new PixelSize(2000, 2000));
+        try
+        {
+            await expectedWorkersStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(expectedWorkers, coordinator.EffectiveWorkerCount);
+            await Task.Delay(100);
+            Assert.Equal(expectedWorkers, Volatile.Read(ref started));
+            Assert.Equal(Math.Max(4, expectedWorkers * 2), coordinator.QueueCapacity);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await run.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.Equal(items.Length, (await run).Completed);
+    }
+
     [Fact]
     public async Task Processing_does_not_run_on_calling_synchronization_context()
     {
@@ -135,6 +380,29 @@ public sealed class BatchTaskCoordinatorTests
         coordinator.Resume();
         await run;
         Assert.Equal(2, started);
+    }
+
+    [Fact]
+    public async Task Cancellation_reports_each_unproduced_indexed_item_once()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var updates = new System.Collections.Concurrent.ConcurrentBag<BatchItem>();
+        var coordinator = new BatchTaskCoordinator((item, _, _) =>
+        {
+            cancellation.Cancel();
+            return Task.FromResult(ImageProcessingResult.Cancelled(item.SourcePath));
+        });
+        var items = Enumerable.Range(0, 1000).Select(index => BatchItem.Waiting($"{index}.jpg")).ToArray();
+
+        var summary = await coordinator.RunAsync(
+            items, ProcessingRequest.Default, 1,
+            new InlineProgress<BatchItem>(updates.Add), cancellation.Token);
+
+        var cancelled = updates.Where(item => item.Status == BatchItemStatus.Cancelled).ToArray();
+        Assert.Equal(items.Length, summary.Total);
+        Assert.Equal(items.Length, summary.Cancelled);
+        Assert.Equal(items.Length, cancelled.Length);
+        Assert.Equal(items.Length, cancelled.Select(item => item.SourcePath).Distinct().Count());
     }
 
     [Fact]

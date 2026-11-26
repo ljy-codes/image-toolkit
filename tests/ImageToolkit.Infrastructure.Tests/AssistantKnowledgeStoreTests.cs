@@ -84,6 +84,18 @@ public sealed class AssistantKnowledgeStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task SearchPreservesUnicodeOrdinalCaseMatchingAndAppliesLimitAfterFiltering()
+    {
+        var store = Store();
+        await store.RecordAsync(KnowledgeKind.Preference, "CAFÉ 输出偏好", default);
+        now = now.AddMinutes(1);
+        await store.RecordAsync(KnowledgeKind.Habit, "不相关记录", default);
+        var entry = Assert.Single(await store.ReadAsync("café", 1, default));
+        Assert.Contains("CAFÉ", entry.Text);
+        Assert.Empty(await store.ReadAsync("İ", 1, default));
+    }
+
+    [Fact]
     public async Task OversizeIsRejectedRatherThanTruncated()
     {
         var store = Store();
