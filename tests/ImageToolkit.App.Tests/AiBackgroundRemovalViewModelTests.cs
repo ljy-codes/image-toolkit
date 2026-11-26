@@ -9,6 +9,20 @@ namespace ImageToolkit.App.Tests;
 public sealed class AiBackgroundRemovalViewModelTests
 {
     [Fact]
+    public void Model_changes_are_disabled_during_image_processing()
+    {
+        var viewModel = new AiBackgroundRemovalViewModel(
+            new ModelManager(), new Dialogs(), new Picker());
+        viewModel.IsProcessing = true;
+        Assert.False(viewModel.InstallModelCommand.CanExecute(null));
+        Assert.False(viewModel.ImportLocalModelCommand.CanExecute(null));
+        Assert.False(viewModel.RemoveModelCommand.CanExecute(null));
+        viewModel.IsProcessing = false;
+        Assert.True(viewModel.InstallModelCommand.CanExecute(null));
+        Assert.True(viewModel.RemoveModelCommand.CanExecute(null));
+    }
+
+    [Fact]
     public async Task Install_requires_confirmation_with_download_details()
     {
         var manager = new ModelManager();

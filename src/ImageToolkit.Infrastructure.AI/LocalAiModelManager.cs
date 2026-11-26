@@ -10,6 +10,20 @@ public sealed class LocalAiModelManager : IAiModelManager
     private readonly HttpClient _httpClient;
     private readonly string _modelDirectory;
     private readonly IReadOnlyDictionary<string, AiModelManifest> _manifests;
+    private readonly SemaphoreSlim _usageGate = new(1, 1);
+    internal event Action? ModelsChanging;
+
+    internal async Task<IDisposable> AcquireUsageAsync(CancellationToken cancellationToken)
+    {
+        await _usageGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return new UsageLease(_usageGate);
+    }
+
+    private sealed class UsageLease(SemaphoreSlim gate) : IDisposable
+    {
+        private SemaphoreSlim? _gate = gate;
+        public void Dispose() => Interlocked.Exchange(ref _gate, null)?.Release();
+    }
 
     public LocalAiModelManager(
         HttpClient httpClient,
@@ -51,6 +65,7 @@ public sealed class LocalAiModelManager : IAiModelManager
         IProgress<double>? progress,
         CancellationToken cancellationToken)
     {
+        using var lease = await AcquireUsageAsync(cancellationToken).ConfigureAwait(false);
         var manifest = GetManifest(modelId);
         Directory.CreateDirectory(_modelDirectory);
         var downloadDirectory = Path.Combine(_modelDirectory, ".downloads");
@@ -124,6 +139,7 @@ public sealed class LocalAiModelManager : IAiModelManager
                 manifest.Sha256,
                 cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
+            ModelsChanging?.Invoke();
             File.Move(temporaryHashPath, GetHashPath(targetPath), true);
             File.Move(temporaryPath, targetPath, true);
             progress?.Report(100);
@@ -181,6 +197,7 @@ public sealed class LocalAiModelManager : IAiModelManager
         IProgress<double>? progress,
         CancellationToken cancellationToken)
     {
+        using var lease = await AcquireUsageAsync(cancellationToken).ConfigureAwait(false);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
         var manifest = GetManifest(modelId);
         var fullSourcePath = Path.GetFullPath(sourcePath);
@@ -253,6 +270,7 @@ public sealed class LocalAiModelManager : IAiModelManager
                 manifest.Sha256,
                 cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
+            ModelsChanging?.Invoke();
             File.Move(temporaryHashPath, GetHashPath(targetPath), true);
             File.Move(temporaryPath, targetPath, true);
             progress?.Report(100);
@@ -264,11 +282,13 @@ public sealed class LocalAiModelManager : IAiModelManager
         }
     }
 
-    public Task RemoveModelAsync(
+    public async Task RemoveModelAsync(
         string modelId,
         CancellationToken cancellationToken)
     {
+        using var lease = await AcquireUsageAsync(cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
+        ModelsChanging?.Invoke();
         var path = GetModelPath(GetManifest(modelId));
         if (File.Exists(path))
         {
@@ -281,7 +301,6 @@ public sealed class LocalAiModelManager : IAiModelManager
             File.Delete(hashPath);
         }
 
-        return Task.CompletedTask;
     }
 
     public async Task<string> GetModelPathAsync(

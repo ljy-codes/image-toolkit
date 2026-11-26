@@ -44,7 +44,7 @@ public sealed class MagickImageMetadataReaderTests : IDisposable
         var reader = new MagickImageMetadataReader(
             ImageResourceBudget.Default with
             {
-                MaxWidth = 450,
+                MaxWidth = 250,
                 MaxHeight = 450,
                 MaxPixels = 100_000
             });
@@ -52,6 +52,23 @@ public sealed class MagickImageMetadataReaderTests : IDisposable
         var info = await reader.ReadAsync(source, CancellationToken.None);
 
         Assert.Equal(new PixelSize(200, 400), info.PixelSize);
+    }
+
+    [Fact]
+    public async Task Header_read_preserves_alpha_information()
+    {
+        Directory.CreateDirectory(_directory);
+        var path = Path.Combine(_directory, "alpha.png");
+        using (var image = new MagickImage(MagickColors.Transparent, 40, 30))
+        {
+            image.Write(path);
+        }
+
+        var info = await new MagickImageMetadataReader()
+            .ReadAsync(path, CancellationToken.None);
+
+        Assert.True(info.HasAlpha);
+        Assert.Equal(new PixelSize(40, 30), info.PixelSize);
     }
 
     public void Dispose()

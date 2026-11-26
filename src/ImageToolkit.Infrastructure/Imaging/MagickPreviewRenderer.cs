@@ -27,12 +27,10 @@ public sealed class MagickPreviewRenderer : IImagePreviewRenderer
         int maximumHeight,
         CancellationToken cancellationToken)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumWidth);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumHeight);
         cancellationToken.ThrowIfCancellationRequested();
-        var info = new MagickImageInfo(sourcePath);
-        _budget.ValidateDimensions(
-            checked((int)info.Width),
-            checked((int)info.Height),
-            "预览");
+        MagickImageMetadataReader.ReadHeader(sourcePath, _budget, "预览");
         using var sourceImage = new MagickImage(sourcePath);
         cancellationToken.ThrowIfCancellationRequested();
         _metadata.ApplyInputOrientation(sourceImage);
@@ -42,36 +40,51 @@ public sealed class MagickPreviewRenderer : IImagePreviewRenderer
             "预览");
         MagickImage? aiImage = null;
         var image = sourceImage;
-        if (request.AiBackgroundRemoval.Mode != BackgroundRemovalMode.Disabled)
-        {
-            aiImage = await RemoveBackgroundAsync(
-                sourceImage,
-                request.AiBackgroundRemoval.Mode,
-                cancellationToken).ConfigureAwait(false);
-            image = aiImage;
-        }
 
         try
         {
-            MagickImageProcessor.ApplyAspectRatio(
-                image,
-                request.AspectRatio,
-                request.Background);
-            MagickImageProcessor.ApplyResize(image, request.Resize);
-            _budget.ValidateDimensions(
-                checked((int)image.Width),
-                checked((int)image.Height),
-                "预览");
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var previewGeometry = new MagickGeometry(
-                (uint)maximumWidth,
-                (uint)maximumHeight)
+            var sourceSize = new PixelSize((int)image.Width, (int)image.Height);
+            var aspectSize = request.AspectRatio.Mode switch
             {
-                IgnoreAspectRatio = false,
-                Greater = true
+                AspectRatioMode.Canvas => MagickGeometryCalculator.CalculateCanvas(
+                    sourceSize, request.AspectRatio.RatioWidth, request.AspectRatio.RatioHeight),
+                AspectRatioMode.Crop => CropSize(),
+                _ => sourceSize
             };
-            image.Resize(previewGeometry);
+            _budget.ValidateDimensions(aspectSize.Width, aspectSize.Height, "预览画布");
+            var target = MagickGeometryCalculator.CalculateResize(aspectSize, request.Resize);
+            _budget.ValidateDimensions(target.Width, target.Height, "预览缩放");
+            var scale = Math.Min(1d, Math.Min(
+                maximumWidth / (double)target.Width, maximumHeight / (double)target.Height));
+            var previewWidth = Math.Max(1, (int)Math.Round(target.Width * scale));
+            var previewHeight = Math.Max(1, (int)Math.Round(target.Height * scale));
+            var inputScale = Math.Min(1d, Math.Max(
+                previewWidth / (double)aspectSize.Width,
+                previewHeight / (double)aspectSize.Height));
+            image.Resize(new MagickGeometry(
+                (uint)Math.Max(1, Math.Round(sourceSize.Width * inputScale)),
+                (uint)Math.Max(1, Math.Round(sourceSize.Height * inputScale)))
+            {
+                IgnoreAspectRatio = true
+            });
+            cancellationToken.ThrowIfCancellationRequested();
+            if (request.AiBackgroundRemoval.Mode != BackgroundRemovalMode.Disabled)
+            {
+                aiImage = await RemoveBackgroundAsync(
+                    image,
+                    request.AiBackgroundRemoval.Mode,
+                    cancellationToken).ConfigureAwait(false);
+                sourceImage.Dispose();
+                image = aiImage;
+            }
+
+            // Padding stays after AI so its configured background is preserved.
+            MagickImageProcessor.ApplyAspectRatio(
+                image, request.AspectRatio, request.Background, _budget);
+            image.Resize(new MagickGeometry((uint)previewWidth, (uint)previewHeight)
+            {
+                IgnoreAspectRatio = true
+            });
             cancellationToken.ThrowIfCancellationRequested();
             image.Format = MagickFormat.Png;
             using var stream = new MemoryStream();
@@ -80,6 +93,14 @@ public sealed class MagickPreviewRenderer : IImagePreviewRenderer
             return new PreviewImage(
                 stream.ToArray(),
                 new PixelSize((int)image.Width, (int)image.Height));
+
+            PixelSize CropSize()
+            {
+                var crop = MagickGeometryCalculator.CalculateCrop(
+                    sourceSize, request.AspectRatio.RatioWidth,
+                    request.AspectRatio.RatioHeight, request.AspectRatio.CropAnchor);
+                return new PixelSize(crop.Width, crop.Height);
+            }
         }
         finally
         {
@@ -98,11 +119,11 @@ public sealed class MagickPreviewRenderer : IImagePreviewRenderer
                 "AI 抠图组件未加载，请重新安装应用或关闭 AI 抠图。");
         }
 
-        using var input = new MemoryStream();
+        using var input = TemporaryImageStream.Create();
         image.Format = MagickFormat.Png;
         image.Write(input);
         input.Position = 0;
-        using var output = new MemoryStream();
+        using var output = TemporaryImageStream.Create();
         await _backgroundRemovalEngine.RemoveBackgroundAsync(
                 input,
                 output,

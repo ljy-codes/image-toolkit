@@ -12,7 +12,7 @@ public static class ImageResourceBudgetConfigurator
     {
         ArgumentNullException.ThrowIfNull(budget);
         ValidateLimit(budget.MagickMemoryBytes, nameof(budget.MagickMemoryBytes));
-        ValidateLimit(budget.MagickMapBytes, nameof(budget.MagickMapBytes));
+        ValidateLimit(budget.MagickMaxMemoryRequestBytes, nameof(budget.MagickMaxMemoryRequestBytes));
         ValidateLimit(budget.MagickDiskBytes, nameof(budget.MagickDiskBytes));
         ValidateLimit(budget.MaxPixels, nameof(budget.MaxPixels));
         ValidateLimit(budget.MaxWidth, nameof(budget.MaxWidth));
@@ -23,7 +23,8 @@ public static class ImageResourceBudgetConfigurator
             var limits = Factory.ResourceLimits;
             limits.Area = (ulong)budget.MaxPixels;
             limits.Memory = (ulong)budget.MagickMemoryBytes;
-            limits.MaxMemoryRequest = (ulong)budget.MagickMapBytes;
+            // A single allocation limit, not the total memory-mapped cache.
+            limits.MaxMemoryRequest = (ulong)budget.MagickMaxMemoryRequestBytes;
             limits.Disk = (ulong)budget.MagickDiskBytes;
             limits.Width = (ulong)budget.MaxWidth;
             limits.Height = (ulong)budget.MaxHeight;

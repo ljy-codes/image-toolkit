@@ -7,7 +7,7 @@ public sealed record ImageResourceBudget(
     long MaxAiTensorElements,
     int MaxResizeCandidates,
     long MagickMemoryBytes,
-    long MagickMapBytes,
+    long MagickMaxMemoryRequestBytes,
     long MagickDiskBytes)
 {
     public static ImageResourceBudget Default { get; } = new(
@@ -17,7 +17,7 @@ public sealed record ImageResourceBudget(
         MaxAiTensorElements: 64_000_000,
         MaxResizeCandidates: 5,
         MagickMemoryBytes: 768L * 1024 * 1024,
-        MagickMapBytes: 1024L * 1024 * 1024,
+        MagickMaxMemoryRequestBytes: 256L * 1024 * 1024,
         MagickDiskBytes: 2L * 1024 * 1024 * 1024);
 
     public void ValidateDimensions(

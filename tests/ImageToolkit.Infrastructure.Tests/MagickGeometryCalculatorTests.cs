@@ -8,6 +8,23 @@ namespace ImageToolkit.Infrastructure.Tests;
 public sealed class MagickGeometryCalculatorTests
 {
     [Fact]
+    public void Extreme_canvas_ratio_is_rejected_without_integer_wraparound()
+    {
+        Assert.Throws<InvalidDataException>(() =>
+            MagickGeometryCalculator.CalculateCanvas(
+                new PixelSize(12000, 12000), int.MaxValue, 1));
+    }
+
+    [Fact]
+    public void Extreme_resize_is_rejected_without_integer_wraparound()
+    {
+        Assert.Throws<InvalidDataException>(() =>
+            MagickGeometryCalculator.CalculateResize(
+                new PixelSize(1, 12000),
+                new ResizeOptions(true, int.MaxValue, null, true, true)));
+    }
+
+    [Fact]
     public void Center_crop_converts_4_by_3_to_square()
     {
         var crop = MagickGeometryCalculator.CalculateCrop(

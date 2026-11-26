@@ -41,6 +41,9 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
     private bool _isBusy;
 
     [ObservableProperty]
+    private bool _isProcessing;
+
+    [ObservableProperty]
     private string? _notice;
 
     public Task InitializeAsync(CancellationToken cancellationToken) =>
@@ -57,7 +60,7 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanInstall))]
     private Task ImportLocalModelAsync()
     {
-        if (IsBusy) return Task.CompletedTask;
+        if (IsBusy || IsProcessing) return Task.CompletedTask;
         var task = ImportLocalModelCoreAsync();
         _activeOperationTask = task;
         return task;
@@ -81,7 +84,7 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
 
     private Task StartInstallAsync(string modelId)
     {
-        if (IsBusy) return Task.CompletedTask;
+        if (IsBusy || IsProcessing) return Task.CompletedTask;
         var task = InstallAsync(modelId);
         _activeOperationTask = task;
         return task;
@@ -89,7 +92,7 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
 
     private async Task InstallAsync(string modelId)
     {
-        if (IsBusy)
+        if (IsBusy || IsProcessing)
         {
             return;
         }
@@ -156,7 +159,7 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
 
     private async Task ImportLocalModelCoreAsync()
     {
-        if (IsBusy)
+        if (IsBusy || IsProcessing)
         {
             return;
         }
@@ -226,11 +229,12 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
 
     private async Task RemoveAsync(string modelId)
     {
-        if (IsBusy)
+        if (IsBusy || IsProcessing)
         {
             return;
         }
 
+        IsBusy = true;
         try
         {
             await _modelManager.RemoveModelAsync(modelId, CancellationToken.None);
@@ -242,6 +246,7 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
         }
         finally
         {
+            IsBusy = false;
             await TryRefreshAsync();
         }
     }
@@ -271,9 +276,16 @@ public sealed partial class AiBackgroundRemovalViewModel : ObservableObject
             ? $"已安装 · {sizeBytes / 1024d / 1024d:F0} MB"
             : $"未安装 · 需下载 {sizeBytes / 1024d / 1024d:F0} MB";
 
-    private bool CanInstall() => !IsBusy;
+    private bool CanInstall() => !IsBusy && !IsProcessing;
 
-    private bool CanModifyModels() => !IsBusy;
+    private bool CanModifyModels() => !IsBusy && !IsProcessing;
+
+    partial void OnIsProcessingChanged(bool value)
+    {
+        InstallModelCommand.NotifyCanExecuteChanged();
+        ImportLocalModelCommand.NotifyCanExecuteChanged();
+        RemoveModelCommand.NotifyCanExecuteChanged();
+    }
 
     private bool CanCancelInstall() =>
         IsBusy && _operationCancellation is not null;

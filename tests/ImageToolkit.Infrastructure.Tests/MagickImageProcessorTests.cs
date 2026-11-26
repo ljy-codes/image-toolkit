@@ -3,6 +3,7 @@ using ImageToolkit.Application.Processing;
 using ImageToolkit.Domain.Enums;
 using ImageToolkit.Domain.Interfaces;
 using ImageToolkit.Domain.Models;
+using ImageToolkit.Domain.Options;
 using ImageToolkit.Infrastructure.Files;
 using ImageToolkit.Infrastructure.Imaging;
 
@@ -12,6 +13,89 @@ public sealed class MagickImageProcessorTests : IDisposable
 {
     private readonly string _directory =
         Path.Combine(Path.GetTempPath(), "ImageToolkitTests", Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task Cancellation_reaches_the_encoded_output_write()
+    {
+        var source = TestImages.CreateJpeg(_directory, width: 40, height: 30);
+        using var cancellation = new CancellationTokenSource();
+        var processor = new MagickImageProcessor(new CancelBeforeWriteFileWriter(cancellation));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            processor.ProcessAsync(source, Path.Combine(_directory, "cancelled.png"),
+                ProcessingRequest.Default, cancellation.Token));
+        Assert.False(File.Exists(Path.Combine(_directory, "cancelled.png")));
+    }
+
+    private sealed class CancelBeforeWriteFileWriter(CancellationTokenSource cancellation) : IAtomicFileWriter
+    {
+        public async Task WriteNewAsync(string targetPath, Func<Stream, Task> write,
+            Func<string, Task<bool>> validate, CancellationToken cancellationToken)
+        {
+            using var stream = new MemoryStream();
+            cancellation.Cancel();
+            await write(stream);
+        }
+
+        public Task ReplaceAsync(string targetPath, Func<Stream, Task> write,
+            Func<string, Task<bool>> validate, CancellationToken cancellationToken) =>
+            WriteNewAsync(targetPath, write, validate, cancellationToken);
+    }
+
+    [Fact]
+    public async Task Unlocked_resize_matches_preview_and_requested_dimensions()
+    {
+        var source = TestImages.CreateJpeg(_directory, width: 640, height: 480);
+        var output = ReserveOutput("unlocked.png");
+        var request = ProcessingRequest.Default with
+        {
+            Resize = new ResizeOptions(true, 300, 100, false, false),
+            Output = ProcessingRequest.Default.Output with { Format = OutputImageFormat.Png }
+        };
+
+        var result = await CreateProcessor().ProcessAsync(
+            source, output, request, CancellationToken.None);
+        var preview = await new MagickPreviewRenderer().RenderAsync(
+            source, request, 500, 500, CancellationToken.None);
+        using var decoded = new MagickImage(output);
+
+        Assert.Equal(ImageProcessingStatus.Completed, result.Status);
+        Assert.Equal(new PixelSize(300, 100), preview.Size);
+        Assert.Equal((uint)preview.Size.Width, decoded.Width);
+        Assert.Equal((uint)preview.Size.Height, decoded.Height);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Rejects_transform_before_allocating_oversized_pixel_cache(bool canvas)
+    {
+        var source = TestImages.CreateJpeg(_directory, width: 40, height: 30);
+        var output = ReserveOutput("budget.jpg");
+        var processor = new MagickImageProcessor(
+            new AtomicFileWriter(),
+            budget: ImageResourceBudget.Default with { MaxWidth = 100, MaxHeight = 100 });
+        var request = ProcessingRequest.Default with
+        {
+            AspectRatio = canvas
+                ? ProcessingRequest.Default.AspectRatio with
+                {
+                    Mode = AspectRatioMode.Canvas,
+                    RatioWidth = 1000,
+                    RatioHeight = 1
+                }
+                : ProcessingRequest.Default.AspectRatio,
+            Resize = canvas
+                ? ProcessingRequest.Default.Resize
+                : new ResizeOptions(true, 200, 150, true, true)
+        };
+
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            processor.ProcessAsync(source, output, request, CancellationToken.None));
+
+        Assert.Contains("允许的最大宽度", exception.Message);
+        Assert.False(File.Exists(output));
+    }
 
     [Fact]
     public async Task Applies_orientation_and_resets_output_orientation()
@@ -463,10 +547,6 @@ public sealed class MagickImageProcessorTests : IDisposable
     {
         Directory.CreateDirectory(_directory);
         var path = Path.Combine(_directory, fileName);
-        using (File.Create(path))
-        {
-        }
-
         return path;
     }
 

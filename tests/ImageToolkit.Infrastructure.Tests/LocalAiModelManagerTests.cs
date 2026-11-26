@@ -10,6 +10,31 @@ public sealed class LocalAiModelManagerTests : IDisposable
         Path.Combine(Path.GetTempPath(), "ImageToolkitTests", Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public async Task Model_removal_waits_for_active_inference_lease_and_can_be_cancelled()
+    {
+        var bytes = new byte[] { 1, 2, 3 };
+        var manifest = CreateManifest(bytes, Convert.ToHexString(SHA256.HashData(bytes)));
+        var manager = CreateManager(bytes, manifest);
+        await manager.InstallModelAsync(manifest.ModelId, null, CancellationToken.None);
+        var method = typeof(LocalAiModelManager).GetMethod(
+            "AcquireUsageAsync",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        using var lease = await (Task<IDisposable>)method.Invoke(
+            manager, [CancellationToken.None])!;
+        using var cancellation = new CancellationTokenSource();
+        var removal = manager.RemoveModelAsync(manifest.ModelId, cancellation.Token);
+        Assert.False(removal.IsCompleted);
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => removal);
+        Assert.True((await manager.GetStatusAsync(manifest.ModelId, CancellationToken.None)).IsInstalled);
+        lease.Dispose();
+        await manager.RemoveModelAsync(manifest.ModelId, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False((await manager.GetStatusAsync(manifest.ModelId, CancellationToken.None)).IsInstalled);
+    }
+
+    [Fact]
     public void Defaults_expose_only_the_locked_hr_matting_model()
     {
         var manifest = Assert.Single(AiModelManifest.Defaults);

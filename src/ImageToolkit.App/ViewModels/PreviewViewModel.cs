@@ -51,13 +51,15 @@ public sealed partial class PreviewViewModel : ObservableObject
                 1400,
                 1000,
                 cancellationToken);
+            var processed = await Task.Run(
+                () => LoadBitmap(preview.Bytes), cancellationToken);
             if (version != Volatile.Read(ref _requestVersion))
             {
                 return;
             }
 
             OriginalImage = original;
-            ProcessedImage = LoadBitmap(preview.Bytes);
+            ProcessedImage = processed;
             Caption = $"{preview.Size.Width} × {preview.Size.Height}";
         }
         catch (OperationCanceledException)

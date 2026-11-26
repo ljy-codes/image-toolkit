@@ -1,4 +1,5 @@
 using ImageMagick;
+using System.Diagnostics;
 using ImageToolkit.Domain.Enums;
 using ImageToolkit.Domain.Interfaces;
 using ImageToolkit.Domain.Models;
@@ -37,14 +38,12 @@ public sealed class MagickImageProcessor : IImageProcessor
         cancellationToken.ThrowIfCancellationRequested();
 
         EnsureOverwriteIsSafe(sourcePath, request);
-        var info = new MagickImageInfo(sourcePath);
-        _budget.ValidateDimensions(
-            checked((int)info.Width),
-            checked((int)info.Height),
-            "处理");
+        MagickImageMetadataReader.ReadHeader(sourcePath, _budget, "处理");
+        var stageStarted = Stopwatch.GetTimestamp();
         using var sourceImage = new MagickImage(sourcePath);
         _metadata.ApplyInputOrientation(sourceImage);
         ValidateDimensions(sourceImage, "处理");
+        Trace.WriteLine($"image.stage=decode duration.ms={Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds:F1}");
         MagickImage? aiImage = null;
         var image = sourceImage;
         if (request.AiBackgroundRemoval.Mode != BackgroundRemovalMode.Disabled)
@@ -53,13 +52,14 @@ public sealed class MagickImageProcessor : IImageProcessor
                 sourceImage,
                 request.AiBackgroundRemoval.Mode,
                 cancellationToken).ConfigureAwait(false);
+            sourceImage.Dispose();
             image = aiImage;
         }
 
         try
         {
-            ApplyAspectRatio(image, request.AspectRatio, request.Background);
-            ApplyResize(image, request.Resize);
+            ApplyAspectRatio(image, request.AspectRatio, request.Background, _budget);
+            ApplyResize(image, request.Resize, _budget);
             ValidateDimensions(image, "处理");
 
             var format = request.Output.Format == OutputImageFormat.Original
@@ -67,15 +67,19 @@ public sealed class MagickImageProcessor : IImageProcessor
                 : request.Output.Format;
             ResolveTransparency(image, format, request.Background);
             _metadata.ApplyOutputMetadata(image, request.Metadata);
+            stageStarted = Stopwatch.GetTimestamp();
             var encoded = await _encoder.EncodeAsync(
                 image,
                 format,
                 request,
                 cancellationToken).ConfigureAwait(false);
+            Trace.WriteLine($"image.stage=encode duration.ms={Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds:F1}");
+            // Full output decoding remains the corruption check. Release the
+            // source pixel cache first so validation cannot double its peak.
+            image.Dispose();
 
             if (!encoded.ReachedTarget)
             {
-                DeleteEmptyReservation(outputPath);
                 var targetText = FormatFileSize(request.Compression.TargetBytes);
                 var bestText = FormatFileSize(encoded.Bytes.LongLength);
                 var message =
@@ -98,7 +102,7 @@ public sealed class MagickImageProcessor : IImageProcessor
             }
 
             Func<Stream, Task> write = stream =>
-                stream.WriteAsync(encoded.Bytes, CancellationToken.None).AsTask();
+                stream.WriteAsync(encoded.Bytes, cancellationToken).AsTask();
             Func<string, Task<bool>> validate = ValidateOutputAsync;
 
             if (request.Output.Mode == OutputMode.OverwriteOriginal)
@@ -144,11 +148,11 @@ public sealed class MagickImageProcessor : IImageProcessor
                 "AI 抠图组件未加载，请重新安装应用或关闭 AI 抠图。");
         }
 
-        using var input = new MemoryStream();
+        using var input = TemporaryImageStream.Create();
         image.Format = MagickFormat.Png;
         image.Write(input);
         input.Position = 0;
-        using var output = new MemoryStream();
+        using var output = TemporaryImageStream.Create();
         try
         {
             await _backgroundRemovalEngine.RemoveBackgroundAsync(
@@ -223,14 +227,6 @@ public sealed class MagickImageProcessor : IImageProcessor
             ? $"{bytes / 1024d / 1024d:F2} MB"
             : $"{Math.Max(1, bytes / 1024d):F0} KB";
 
-    private static void DeleteEmptyReservation(string path)
-    {
-        if (File.Exists(path) && new FileInfo(path).Length == 0)
-        {
-            File.Delete(path);
-        }
-    }
-
     private static void EnsureOverwriteIsSafe(
         string sourcePath,
         ProcessingRequest request)
@@ -241,7 +237,8 @@ public sealed class MagickImageProcessor : IImageProcessor
             return;
         }
 
-        using var images = new MagickImageCollection(sourcePath);
+        using var images = new MagickImageCollection();
+        images.Ping(sourcePath);
         if (images.Count > 1)
         {
             throw new InvalidOperationException(
@@ -252,7 +249,8 @@ public sealed class MagickImageProcessor : IImageProcessor
     internal static void ApplyAspectRatio(
         MagickImage image,
         AspectRatioOptions options,
-        BackgroundOptions background)
+        BackgroundOptions background,
+        ImageResourceBudget? budget = null)
     {
         if (options.Mode == AspectRatioMode.Original)
         {
@@ -267,6 +265,8 @@ public sealed class MagickImageProcessor : IImageProcessor
                 options.RatioWidth,
                 options.RatioHeight,
                 options.CropAnchor);
+            (budget ?? ImageResourceBudget.Default).ValidateDimensions(
+                crop.Width, crop.Height, "裁切");
             image.Crop(new MagickGeometry(
                 crop.X,
                 crop.Y,
@@ -280,6 +280,8 @@ public sealed class MagickImageProcessor : IImageProcessor
             source,
             options.RatioWidth,
             options.RatioHeight);
+        (budget ?? ImageResourceBudget.Default).ValidateDimensions(
+            canvas.Width, canvas.Height, "画布");
         image.Extent(
             (uint)canvas.Width,
             (uint)canvas.Height,
@@ -287,13 +289,19 @@ public sealed class MagickImageProcessor : IImageProcessor
             ResolveBackgroundColor(background));
     }
 
-    internal static void ApplyResize(MagickImage image, ResizeOptions options)
+    internal static void ApplyResize(
+        MagickImage image, ResizeOptions options, ImageResourceBudget? budget = null)
     {
         var current = new PixelSize((int)image.Width, (int)image.Height);
         var target = MagickGeometryCalculator.CalculateResize(current, options);
+        (budget ?? ImageResourceBudget.Default).ValidateDimensions(
+            target.Width, target.Height, "缩放");
         if (target != current)
         {
-            image.Resize((uint)target.Width, (uint)target.Height);
+            image.Resize(new MagickGeometry((uint)target.Width, (uint)target.Height)
+            {
+                IgnoreAspectRatio = true
+            });
         }
     }
 

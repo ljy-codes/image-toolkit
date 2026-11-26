@@ -1,10 +1,10 @@
 using ImageMagick;
+using System.Diagnostics;
 using ImageToolkit.Domain.Enums;
 using ImageToolkit.Domain.Interfaces;
 using ImageToolkit.Domain.Options;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
-using System.Collections.Concurrent;
 
 namespace ImageToolkit.Infrastructure.AI;
 
@@ -15,8 +15,10 @@ public sealed class OnnxBackgroundRemovalEngine :
     private readonly IAiModelManager _modelManager;
     private readonly ImageResourceBudget _budget;
     private readonly SemaphoreSlim _inferenceGate = new(1, 1);
-    private readonly ConcurrentDictionary<string, InferenceSession> _sessions =
-        new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _sessionGate = new();
+    private InferenceSession? _session;
+    private (string Path, long Length, DateTime Modified)? _sessionIdentity;
+    private bool _disposed;
 
     public OnnxBackgroundRemovalEngine(
         IAiModelManager modelManager,
@@ -24,6 +26,10 @@ public sealed class OnnxBackgroundRemovalEngine :
     {
         _modelManager = modelManager;
         _budget = budget ?? ImageResourceBudget.Default;
+        if (modelManager is LocalAiModelManager localManager)
+        {
+            localManager.ModelsChanging += ResetSession;
+        }
     }
 
     public async Task RemoveBackgroundAsync(
@@ -38,30 +44,48 @@ public sealed class OnnxBackgroundRemovalEngine :
             return;
         }
 
-        var modelPath = await _modelManager.GetModelPathAsync(
-            AiModelManifest.HrMattingModelId,
-            cancellationToken).ConfigureAwait(false);
-
         await _inferenceGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            using var image = new MagickImage(input);
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            using var modelLease = _modelManager is LocalAiModelManager localManager
+                ? await localManager.AcquireUsageAsync(cancellationToken).ConfigureAwait(false)
+                : null;
+            var modelPath = await _modelManager.GetModelPathAsync(
+                AiModelManifest.HrMattingModelId, cancellationToken).ConfigureAwait(false);
+            using var bufferedInput = input.CanSeek ? null : new FileStream(
+                Path.Combine(Path.GetTempPath(), $"image-toolkit-ai-{Guid.NewGuid():N}.tmp"),
+                FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 64 * 1024,
+                FileOptions.DeleteOnClose | FileOptions.Asynchronous);
+            if (bufferedInput is not null)
+            {
+                await input.CopyToAsync(bufferedInput, cancellationToken).ConfigureAwait(false);
+                bufferedInput.Position = 0;
+            }
+
+            var imageInput = bufferedInput ?? input;
+            var position = imageInput.Position;
+            using (var header = new MagickImage())
+            {
+                header.Ping(imageInput);
+                _budget.ValidateDimensions(
+                    checked((int)header.Width), checked((int)header.Height), "AI");
+            }
+
+            imageInput.Position = position;
+            using var image = new MagickImage(imageInput);
             _budget.ValidateDimensions(
                 checked((int)image.Width),
                 checked((int)image.Height),
                 "AI");
-            var session = _sessions.GetOrAdd(
-                modelPath,
-                static path =>
-                {
-                    using var options = CreateSessionOptions();
-                    return new InferenceSession(path, options);
-                });
+            var session = GetSession(modelPath);
             var inputName = session.InputMetadata.Keys.First();
             var (inputWidth, inputHeight) = ResolveInputSize(
                 session.InputMetadata[inputName].Dimensions);
             _budget.ValidateTensor(inputWidth, inputHeight, "AI输入");
-            var tensor = CreateInputTensor(image, inputWidth, inputHeight);
+            var tensor = CreateInputTensor(
+                image, inputWidth, inputHeight, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             using var results = session.Run(
             [
                 NamedOnnxValue.CreateFromTensor(inputName, tensor)
@@ -75,7 +99,15 @@ public sealed class OnnxBackgroundRemovalEngine :
                         outputName,
                         StringComparison.OrdinalIgnoreCase))
                 .AsTensor<float>();
-            ApplyMask(image, maskTensor);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (maskTensor.Dimensions.Length == 4)
+            {
+                _budget.ValidateTensor(
+                    maskTensor.Dimensions[^1],
+                    maskTensor.Dimensions[^2],
+                    "AI输出");
+            }
+            ApplyMaskWithCancellation(image, maskTensor, cancellationToken);
             image.Format = MagickFormat.Png;
             image.Write(output);
             await output.FlushAsync(cancellationToken).ConfigureAwait(false);
@@ -97,13 +129,64 @@ public sealed class OnnxBackgroundRemovalEngine :
 
     public void Dispose()
     {
-        foreach (var session in _sessions.Values)
+        _inferenceGate.Wait();
+        try
         {
-            session.Dispose();
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        _sessions.Clear();
-        _inferenceGate.Dispose();
+            _disposed = true;
+            if (_modelManager is LocalAiModelManager localManager)
+            {
+                localManager.ModelsChanging -= ResetSession;
+            }
+
+            ResetSession();
+        }
+        finally
+        {
+            // Keep the semaphore alive so already queued callers can observe
+            // disposal safely instead of racing a disposed wait handle.
+            _inferenceGate.Release();
+        }
+    }
+
+    private InferenceSession GetSession(string modelPath)
+    {
+        lock (_sessionGate)
+        {
+            var file = new FileInfo(modelPath);
+            var identity = (file.FullName, file.Length, file.LastWriteTimeUtc);
+            if (_session is not null && _sessionIdentity == identity)
+            {
+                return _session;
+            }
+
+            _session?.Dispose();
+            _session = null;
+            _sessionIdentity = null;
+            using var options = CreateSessionOptions();
+            var started = Stopwatch.GetTimestamp();
+            _session = new InferenceSession(modelPath, options);
+            _sessionIdentity = identity;
+            Trace.WriteLine(
+                $"ai.session.created duration.ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1} bytes={file.Length}");
+            return _session;
+        }
+    }
+
+    private void ResetSession()
+    {
+        lock (_sessionGate)
+        {
+            var hadSession = _session is not null;
+            _session?.Dispose();
+            _session = null;
+            _sessionIdentity = null;
+            if (hadSession) Trace.WriteLine("ai.session.disposed");
+        }
     }
 
     private static (int Width, int Height) ResolveInputSize(
@@ -172,9 +255,16 @@ public sealed class OnnxBackgroundRemovalEngine :
     private static DenseTensor<float> CreateInputTensor(
         MagickImage source,
         int inputWidth,
-        int inputHeight)
+        int inputHeight,
+        CancellationToken cancellationToken)
     {
-        using var resized = source.Clone();
+        using var resized = source.CloneAndMutate(clone =>
+        {
+            clone.Resize(new MagickGeometry((uint)inputWidth, (uint)inputHeight)
+            {
+                IgnoreAspectRatio = true
+            });
+        });
         resized.BackgroundColor = MagickColors.White;
         if (resized.HasAlpha)
         {
@@ -182,22 +272,21 @@ public sealed class OnnxBackgroundRemovalEngine :
         }
 
         resized.ColorSpace = ColorSpace.sRGB;
-        resized.Resize(new MagickGeometry((uint)inputWidth, (uint)inputHeight)
-        {
-            IgnoreAspectRatio = true
-        });
-        var bytes = resized.GetPixels().ToByteArray(PixelMapping.RGB)
-            ?? throw new InvalidDataException("无法读取图片像素。");
         var tensor = new DenseTensor<float>(
             new[] { 1, 3, inputHeight, inputWidth });
         var means = new[] { 0.485f, 0.456f, 0.406f };
         var standardDeviations = new[] { 0.229f, 0.224f, 0.225f };
 
+        using var pixels = resized.GetPixels();
         for (var y = 0; y < inputHeight; y++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            var bytes = pixels.ToByteArray(
+                0, y, (uint)inputWidth, 1, PixelMapping.RGB)
+                ?? throw new InvalidDataException("无法读取图片像素。");
             for (var x = 0; x < inputWidth; x++)
             {
-                var pixelOffset = (y * inputWidth + x) * 3;
+                var pixelOffset = x * 3;
                 for (var channel = 0; channel < 3; channel++)
                 {
                     var value = bytes[pixelOffset + channel] / 255f;
@@ -210,7 +299,11 @@ public sealed class OnnxBackgroundRemovalEngine :
         return tensor;
     }
 
-    private static void ApplyMask(MagickImage image, Tensor<float> tensor)
+    private static void ApplyMask(MagickImage image, Tensor<float> tensor) =>
+        ApplyMaskWithCancellation(image, tensor, CancellationToken.None);
+
+    private static void ApplyMaskWithCancellation(
+        MagickImage image, Tensor<float> tensor, CancellationToken cancellationToken)
     {
         if (tensor.Dimensions.Length != 4 ||
             tensor.Dimensions[0] != 1 ||
@@ -227,34 +320,28 @@ public sealed class OnnxBackgroundRemovalEngine :
             throw new InvalidDataException("AI 模型输出的遮罩尺寸不正确。");
         }
 
-        var planeSize = maskWidth * maskHeight;
-        var values = tensor.ToArray();
-        if (values.Length != planeSize)
+        var planeSize = checked(maskWidth * maskHeight);
+        if (tensor.Length != planeSize)
         {
             throw new InvalidDataException("AI 模型输出的遮罩尺寸不正确。");
         }
 
-        var probabilities = new float[planeSize];
-        for (var index = 0; index < planeSize; index++)
+        var maskBytes = new byte[planeSize];
+        var index = 0;
+        foreach (var value in tensor)
         {
-            var value = values[index];
+            if (index % maskWidth == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             if (!float.IsFinite(value))
             {
                 throw new InvalidDataException(
                     "AI 模型输出包含 NaN 或 Infinity，无法生成有效 alpha。");
             }
 
-            probabilities[index] = Math.Clamp(value, 0f, 1f);
-        }
-
-        var maskBytes = new byte[planeSize * 3];
-        for (var index = 0; index < planeSize; index++)
-        {
-            var value = (byte)Math.Round(probabilities[index] * 255);
-            var offset = index * 3;
-            maskBytes[offset] = value;
-            maskBytes[offset + 1] = value;
-            maskBytes[offset + 2] = value;
+            maskBytes[index++] = (byte)Math.Round(Math.Clamp(value, 0f, 1f) * 255);
         }
 
         using var mask = new MagickImage(
@@ -263,7 +350,7 @@ public sealed class OnnxBackgroundRemovalEngine :
                 (uint)maskWidth,
                 (uint)maskHeight,
                 StorageType.Char,
-                PixelMapping.RGB));
+                "I"));
         mask.Resize(new MagickGeometry(image.Width, image.Height)
         {
             IgnoreAspectRatio = true
@@ -271,80 +358,96 @@ public sealed class OnnxBackgroundRemovalEngine :
         mask.ColorSpace = ColorSpace.Gray;
         image.Alpha(AlphaOption.Activate);
         image.Composite(mask, CompositeOperator.CopyAlpha);
-        DecontaminateSoftEdges(image);
+        DecontaminateSoftEdgesWithCancellation(image, cancellationToken);
     }
 
-    private static void DecontaminateSoftEdges(MagickImage image)
+    private static void DecontaminateSoftEdges(MagickImage image) =>
+        DecontaminateSoftEdgesWithCancellation(image, CancellationToken.None);
+
+    private static void DecontaminateSoftEdgesWithCancellation(
+        MagickImage image, CancellationToken cancellationToken)
     {
         const int searchRadius = 4;
         var width = checked((int)image.Width);
         var height = checked((int)image.Height);
-        var source = image.GetPixels().ToByteArray(PixelMapping.RGBA)
-            ?? throw new InvalidDataException("无法读取 AI 输出像素。");
-        var result = (byte[])source.Clone();
-
-        for (var y = 0; y < height; y++)
+        const int blockRows = 64;
+        using var pixels = image.GetPixels();
+        for (var blockY = 0; blockY < height; blockY += blockRows)
         {
-            for (var x = 0; x < width; x++)
+            cancellationToken.ThrowIfCancellationRequested();
+            var rows = Math.Min(blockRows, height - blockY);
+            var startY = Math.Max(0, blockY - searchRadius);
+            var endY = Math.Min(height, blockY + rows + searchRadius);
+            var source = pixels.ToByteArray(
+                0, startY, (uint)width, (uint)(endY - startY), PixelMapping.RGBA)
+                ?? throw new InvalidDataException("无法读取 AI 输出像素。");
+            var result = new byte[checked(rows * width * 4)];
+            source.AsSpan((blockY - startY) * width * 4, result.Length).CopyTo(result);
+
+            for (var y = blockY; y < blockY + rows; y++)
             {
-                var offset = (y * width + x) * 4;
-                var alpha = source[offset + 3];
-                if (alpha is <= 8 or >= 248)
+                cancellationToken.ThrowIfCancellationRequested();
+                for (var x = 0; x < width; x++)
                 {
-                    continue;
-                }
-
-                var nearestOffset = -1;
-                var nearestDistance = int.MaxValue;
-                var minY = Math.Max(0, y - searchRadius);
-                var maxY = Math.Min(height - 1, y + searchRadius);
-                var minX = Math.Max(0, x - searchRadius);
-                var maxX = Math.Min(width - 1, x + searchRadius);
-                for (var neighborY = minY; neighborY <= maxY; neighborY++)
-                {
-                    for (var neighborX = minX; neighborX <= maxX; neighborX++)
+                    var offset = ((y - startY) * width + x) * 4;
+                    var resultOffset = ((y - blockY) * width + x) * 4;
+                    var alpha = source[offset + 3];
+                    if (alpha is <= 8 or >= 248)
                     {
-                        var neighborOffset =
-                            (neighborY * width + neighborX) * 4;
-                        if (source[neighborOffset + 3] < 248)
-                        {
-                            continue;
-                        }
+                        continue;
+                    }
 
-                        var deltaX = neighborX - x;
-                        var deltaY = neighborY - y;
-                        var distance = deltaX * deltaX + deltaY * deltaY;
-                        if (distance >= nearestDistance)
+                    var nearestOffset = -1;
+                    var nearestDistance = int.MaxValue;
+                    var minY = Math.Max(0, y - searchRadius);
+                    var maxY = Math.Min(height - 1, y + searchRadius);
+                    var minX = Math.Max(0, x - searchRadius);
+                    var maxX = Math.Min(width - 1, x + searchRadius);
+                    for (var neighborY = minY; neighborY <= maxY; neighborY++)
+                    {
+                        for (var neighborX = minX; neighborX <= maxX; neighborX++)
                         {
-                            continue;
-                        }
+                            var neighborOffset =
+                                ((neighborY - startY) * width + neighborX) * 4;
+                            if (source[neighborOffset + 3] < 248)
+                            {
+                                continue;
+                            }
 
-                        nearestDistance = distance;
-                        nearestOffset = neighborOffset;
+                            var deltaX = neighborX - x;
+                            var deltaY = neighborY - y;
+                            var distance = deltaX * deltaX + deltaY * deltaY;
+                            if (distance >= nearestDistance)
+                            {
+                                continue;
+                            }
+
+                            nearestDistance = distance;
+                            nearestOffset = neighborOffset;
+                        }
+                    }
+
+                    if (nearestOffset < 0)
+                    {
+                        continue;
+                    }
+
+                    var normalizedAlpha = alpha / 255d;
+                    var strength = Math.Pow(1d - normalizedAlpha, 0.7d) * 0.85d;
+                    for (var channel = 0; channel < 3; channel++)
+                    {
+                        result[resultOffset + channel] = (byte)Math.Clamp(
+                            Math.Round(
+                                source[offset + channel] * (1d - strength) +
+                                source[nearestOffset + channel] * strength),
+                            0d,
+                            255d);
                     }
                 }
-
-                if (nearestOffset < 0)
-                {
-                    continue;
-                }
-
-                var normalizedAlpha = alpha / 255d;
-                var strength = Math.Pow(1d - normalizedAlpha, 0.7d) * 0.85d;
-                for (var channel = 0; channel < 3; channel++)
-                {
-                    result[offset + channel] = (byte)Math.Clamp(
-                        Math.Round(
-                            source[offset + channel] * (1d - strength) +
-                            source[nearestOffset + channel] * strength),
-                        0d,
-                        255d);
-                }
             }
-        }
 
-        using var pixels = image.GetPixels();
-        pixels.SetByteArea(0, 0, (uint)width, (uint)height, result);
+            pixels.SetByteArea(0, blockY, (uint)width, (uint)rows, result);
+        }
     }
 
 }

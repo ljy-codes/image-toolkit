@@ -21,11 +21,11 @@ public static class MagickGeometryCalculator
 
         if (sourceRatio > targetRatio)
         {
-            width = (int)Math.Round(source.Height * targetRatio);
+            width = ToDimension(Math.Round(source.Height * targetRatio));
         }
         else if (sourceRatio < targetRatio)
         {
-            height = (int)Math.Round(source.Width / targetRatio);
+            height = ToDimension(Math.Round(source.Width / targetRatio));
         }
 
         return PositionCrop(source, new PixelSize(width, height), anchor);
@@ -47,8 +47,8 @@ public static class MagickGeometryCalculator
         }
 
         return sourceRatio > targetRatio
-            ? new PixelSize(source.Width, (int)Math.Ceiling(source.Width / targetRatio))
-            : new PixelSize((int)Math.Ceiling(source.Height * targetRatio), source.Height);
+            ? new PixelSize(source.Width, ToDimension(Math.Ceiling(source.Width / targetRatio)))
+            : new PixelSize(ToDimension(Math.Ceiling(source.Height * targetRatio)), source.Height);
     }
 
     public static PixelSize CalculateResize(PixelSize source, ResizeOptions options)
@@ -80,7 +80,7 @@ public static class MagickGeometryCalculator
 
             if (options.LockAspectRatio)
             {
-                var expectedHeight = (int)Math.Round((double)width * source.Height / source.Width);
+                var expectedHeight = ToDimension(Math.Round((double)width * source.Height / source.Width));
                 if (expectedHeight != height)
                 {
                     throw new ArgumentException("目标宽高与原图比例不兼容。", nameof(options));
@@ -98,7 +98,7 @@ public static class MagickGeometryCalculator
 
             target = new PixelSize(
                 widthOnly,
-                (int)Math.Round((double)widthOnly * source.Height / source.Width));
+                ToDimension(Math.Round((double)widthOnly * source.Height / source.Width)));
         }
         else
         {
@@ -109,7 +109,7 @@ public static class MagickGeometryCalculator
             }
 
             target = new PixelSize(
-                (int)Math.Round((double)heightOnly * source.Width / source.Height),
+                ToDimension(Math.Round((double)heightOnly * source.Width / source.Height)),
                 heightOnly);
         }
 
@@ -169,5 +169,15 @@ public static class MagickGeometryCalculator
         {
             throw new ArgumentOutOfRangeException(nameof(ratioWidth), "目标比例必须大于 0。");
         }
+    }
+
+    private static int ToDimension(double value)
+    {
+        if (!double.IsFinite(value) || value > int.MaxValue)
+        {
+            throw new InvalidDataException("目标图片尺寸超过可表示的范围。");
+        }
+
+        return checked((int)Math.Max(1, value));
     }
 }

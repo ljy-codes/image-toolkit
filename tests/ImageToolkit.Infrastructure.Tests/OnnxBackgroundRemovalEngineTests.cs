@@ -172,6 +172,69 @@ public sealed class OnnxBackgroundRemovalEngineTests
     }
 
     [Fact]
+    public void Soft_edge_processing_honors_cancellation()
+    {
+        using var image = new MagickImage(MagickColors.White, 400, 400);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        var method = typeof(OnnxBackgroundRemovalEngine).GetMethod(
+            "DecontaminateSoftEdgesWithCancellation",
+            BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+
+        var exception = Assert.Throws<TargetInvocationException>(
+            () => method.Invoke(null, [image, cancellation.Token]));
+
+        Assert.IsType<OperationCanceledException>(exception.InnerException);
+    }
+
+    [Fact]
+    public void Soft_edges_keep_pixel_semantics_across_row_block_boundaries()
+    {
+        const int height = 135;
+        var rgba = new byte[3 * height * 4];
+        for (var y = 0; y < height; y++)
+        {
+            var offset = y * 12;
+            rgba[offset + 4] = rgba[offset + 5] = rgba[offset + 6] = 255;
+            rgba[offset + 7] = 128;
+            rgba[offset + 8] = rgba[offset + 9] = rgba[offset + 10] = (byte)(20 + y);
+            rgba[offset + 11] = 255;
+        }
+
+        using var image = new MagickImage(rgba,
+            new PixelReadSettings(3, height, StorageType.Char, PixelMapping.RGBA));
+        typeof(OnnxBackgroundRemovalEngine).GetMethod(
+            "DecontaminateSoftEdges",
+            BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, [image]);
+        var actual = image.GetPixels().ToByteArray(PixelMapping.RGBA)!;
+        for (var y = 0; y < height; y++)
+        {
+            var strength = Math.Pow(1d - 128 / 255d, 0.7d) * 0.85d;
+            var expected = (byte)Math.Round(255 * (1 - strength) + (20 + y) * strength);
+            Assert.Equal(expected, actual[y * 12 + 4]);
+            Assert.Equal(128, actual[y * 12 + 7]);
+            Assert.Equal(20 + y, actual[y * 12 + 8]);
+        }
+    }
+
+    [Fact]
+    public void Input_tensor_resize_keeps_original_image_and_rgb_normalization()
+    {
+        using var image = new MagickImage(MagickColors.Red, 8, 4);
+        var tensor = Assert.IsType<DenseTensor<float>>(
+            typeof(OnnxBackgroundRemovalEngine).GetMethod(
+                "CreateInputTensor", BindingFlags.NonPublic | BindingFlags.Static)!
+                .Invoke(null, [image, 2, 1, CancellationToken.None]));
+        Assert.Equal(8u, image.Width);
+        Assert.Equal(4u, image.Height);
+        Assert.Equal((1 - 0.485f) / 0.229f, tensor[0, 0, 0, 0], 4);
+        Assert.Equal(-0.456f / 0.224f, tensor[0, 1, 0, 1], 4);
+        Assert.Equal(-0.406f / 0.225f, tensor[0, 2, 0, 1], 4);
+    }
+
+    [Fact]
     public void Fully_soft_alpha_matte_is_preserved()
     {
         using var image = new MagickImage(MagickColors.White, 20, 20);

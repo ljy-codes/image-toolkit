@@ -27,26 +27,29 @@ public sealed class MagickImageMetadataReader : IImageMetadataReader
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var info = new MagickImageInfo(sourcePath);
-        _budget.ValidateDimensions(
-            checked((int)info.Width),
-            checked((int)info.Height),
-            "读取");
-
-        using var image = new MagickImage(sourcePath);
+        var (size, hasAlpha) = ReadHeader(sourcePath, _budget, "读取");
         cancellationToken.ThrowIfCancellationRequested();
-        image.AutoOrient();
-        _budget.ValidateDimensions(
-            checked((int)image.Width),
-            checked((int)image.Height),
-            "读取");
         var file = new FileInfo(sourcePath);
         return new ImageFileInfo(
             file.FullName,
             file.Name,
             file.Extension,
             file.Length,
-            new PixelSize((int)image.Width, (int)image.Height),
-            image.HasAlpha);
+            size,
+            hasAlpha);
+    }
+
+    internal static (PixelSize Size, bool HasAlpha) ReadHeader(
+        string path, ImageResourceBudget budget, string operation)
+    {
+        using var image = new MagickImage();
+        image.Ping(path);
+        var rotated = image.Orientation is
+            OrientationType.LeftTop or OrientationType.RightTop or
+            OrientationType.RightBottom or OrientationType.LeftBottom;
+        var width = checked((int)(rotated ? image.Height : image.Width));
+        var height = checked((int)(rotated ? image.Width : image.Height));
+        budget.ValidateDimensions(width, height, operation);
+        return (new PixelSize(width, height), image.HasAlpha);
     }
 }
