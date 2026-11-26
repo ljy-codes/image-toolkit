@@ -2,6 +2,7 @@ using ImageMagick;
 using ImageToolkit.Domain.Enums;
 using ImageToolkit.Domain.Interfaces;
 using ImageToolkit.Domain.Models;
+using ImageToolkit.Domain.Options;
 
 namespace ImageToolkit.Infrastructure.Imaging;
 
@@ -9,11 +10,14 @@ public sealed class MagickPreviewRenderer : IImagePreviewRenderer
 {
     private readonly IBackgroundRemovalEngine? _backgroundRemovalEngine;
     private readonly MagickMetadataProcessor _metadata = new();
+    private readonly ImageResourceBudget _budget;
 
     public MagickPreviewRenderer(
-        IBackgroundRemovalEngine? backgroundRemovalEngine = null)
+        IBackgroundRemovalEngine? backgroundRemovalEngine = null,
+        ImageResourceBudget? budget = null)
     {
         _backgroundRemovalEngine = backgroundRemovalEngine;
+        _budget = budget ?? ImageResourceBudget.Default;
     }
 
     public async Task<PreviewImage> RenderAsync(
@@ -24,9 +28,18 @@ public sealed class MagickPreviewRenderer : IImagePreviewRenderer
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var info = new MagickImageInfo(sourcePath);
+        _budget.ValidateDimensions(
+            checked((int)info.Width),
+            checked((int)info.Height),
+            "预览");
         using var sourceImage = new MagickImage(sourcePath);
         cancellationToken.ThrowIfCancellationRequested();
         _metadata.ApplyInputOrientation(sourceImage);
+        _budget.ValidateDimensions(
+            checked((int)sourceImage.Width),
+            checked((int)sourceImage.Height),
+            "预览");
         MagickImage? aiImage = null;
         var image = sourceImage;
         if (request.AiBackgroundRemoval.Mode != BackgroundRemovalMode.Disabled)
@@ -45,6 +58,10 @@ public sealed class MagickPreviewRenderer : IImagePreviewRenderer
                 request.AspectRatio,
                 request.Background);
             MagickImageProcessor.ApplyResize(image, request.Resize);
+            _budget.ValidateDimensions(
+                checked((int)image.Width),
+                checked((int)image.Height),
+                "预览");
             cancellationToken.ThrowIfCancellationRequested();
 
             var previewGeometry = new MagickGeometry(

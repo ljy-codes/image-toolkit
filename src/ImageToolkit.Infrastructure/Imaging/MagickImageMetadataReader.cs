@@ -1,11 +1,20 @@
 using ImageMagick;
 using ImageToolkit.Domain.Interfaces;
 using ImageToolkit.Domain.Models;
+using ImageToolkit.Domain.Options;
 
 namespace ImageToolkit.Infrastructure.Imaging;
 
 public sealed class MagickImageMetadataReader : IImageMetadataReader
 {
+    private readonly ImageResourceBudget _budget;
+
+    public MagickImageMetadataReader(
+        ImageResourceBudget? budget = null)
+    {
+        _budget = budget ?? ImageResourceBudget.Default;
+    }
+
     public Task<ImageFileInfo> ReadAsync(
         string sourcePath,
         CancellationToken cancellationToken) =>
@@ -13,14 +22,24 @@ public sealed class MagickImageMetadataReader : IImageMetadataReader
             () => Read(sourcePath, cancellationToken),
             cancellationToken);
 
-    private static ImageFileInfo Read(
+    private ImageFileInfo Read(
         string sourcePath,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var info = new MagickImageInfo(sourcePath);
+        _budget.ValidateDimensions(
+            checked((int)info.Width),
+            checked((int)info.Height),
+            "读取");
+
         using var image = new MagickImage(sourcePath);
         cancellationToken.ThrowIfCancellationRequested();
         image.AutoOrient();
+        _budget.ValidateDimensions(
+            checked((int)image.Width),
+            checked((int)image.Height),
+            "读取");
         var file = new FileInfo(sourcePath);
         return new ImageFileInfo(
             file.FullName,

@@ -9,6 +9,7 @@ using ImageToolkit.Application.Import;
 using ImageToolkit.Application.Preview;
 using ImageToolkit.Application.Processing;
 using ImageToolkit.Domain.Interfaces;
+using ImageToolkit.Domain.Options;
 using ImageToolkit.Infrastructure.Config;
 using ImageToolkit.Infrastructure.Files;
 using ImageToolkit.Infrastructure.Imaging;
@@ -151,6 +152,9 @@ public partial class App : System.Windows.Application
         IConfigurationStore<AppConfiguration> configurationStore,
         string dataDirectory)
     {
+        var imageResourceBudget = ImageResourceBudget.Default;
+        ImageResourceBudgetConfigurator.Apply(imageResourceBudget);
+        services.AddSingleton(imageResourceBudget);
         services.AddSingleton(configurationStore);
         services.AddSingleton<IProcessingPresetStore>(_ =>
             new JsonProcessingPresetStore(Path.Combine(dataDirectory, "presets.json")));

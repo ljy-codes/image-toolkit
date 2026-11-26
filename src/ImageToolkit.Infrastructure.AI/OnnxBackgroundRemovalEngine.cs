@@ -1,6 +1,7 @@
 using ImageMagick;
 using ImageToolkit.Domain.Enums;
 using ImageToolkit.Domain.Interfaces;
+using ImageToolkit.Domain.Options;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using System.Collections.Concurrent;
@@ -12,13 +13,17 @@ public sealed class OnnxBackgroundRemovalEngine :
     IDisposable
 {
     private readonly IAiModelManager _modelManager;
+    private readonly ImageResourceBudget _budget;
     private readonly SemaphoreSlim _inferenceGate = new(1, 1);
     private readonly ConcurrentDictionary<string, InferenceSession> _sessions =
         new(StringComparer.OrdinalIgnoreCase);
 
-    public OnnxBackgroundRemovalEngine(IAiModelManager modelManager)
+    public OnnxBackgroundRemovalEngine(
+        IAiModelManager modelManager,
+        ImageResourceBudget? budget = null)
     {
         _modelManager = modelManager;
+        _budget = budget ?? ImageResourceBudget.Default;
     }
 
     public async Task RemoveBackgroundAsync(
@@ -41,6 +46,10 @@ public sealed class OnnxBackgroundRemovalEngine :
         try
         {
             using var image = new MagickImage(input);
+            _budget.ValidateDimensions(
+                checked((int)image.Width),
+                checked((int)image.Height),
+                "AI");
             var session = _sessions.GetOrAdd(
                 modelPath,
                 static path =>
@@ -51,6 +60,7 @@ public sealed class OnnxBackgroundRemovalEngine :
             var inputName = session.InputMetadata.Keys.First();
             var (inputWidth, inputHeight) = ResolveInputSize(
                 session.InputMetadata[inputName].Dimensions);
+            _budget.ValidateTensor(inputWidth, inputHeight, "AI输入");
             var tensor = CreateInputTensor(image, inputWidth, inputHeight);
             using var results = session.Run(
             [

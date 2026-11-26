@@ -12,13 +12,16 @@ public sealed class MagickImageProcessor : IImageProcessor
     private readonly IBackgroundRemovalEngine? _backgroundRemovalEngine;
     private readonly MagickMetadataProcessor _metadata = new();
     private readonly MagickCompressionEncoder _encoder = new();
+    private readonly ImageResourceBudget _budget;
 
     public MagickImageProcessor(
         IAtomicFileWriter fileWriter,
-        IBackgroundRemovalEngine? backgroundRemovalEngine = null)
+        IBackgroundRemovalEngine? backgroundRemovalEngine = null,
+        ImageResourceBudget? budget = null)
     {
         _fileWriter = fileWriter ?? throw new ArgumentNullException(nameof(fileWriter));
         _backgroundRemovalEngine = backgroundRemovalEngine;
+        _budget = budget ?? ImageResourceBudget.Default;
     }
 
     public async Task<ImageProcessingResult> ProcessAsync(
@@ -33,8 +36,14 @@ public sealed class MagickImageProcessor : IImageProcessor
         cancellationToken.ThrowIfCancellationRequested();
 
         EnsureOverwriteIsSafe(sourcePath, request);
+        var info = new MagickImageInfo(sourcePath);
+        _budget.ValidateDimensions(
+            checked((int)info.Width),
+            checked((int)info.Height),
+            "处理");
         using var sourceImage = new MagickImage(sourcePath);
         _metadata.ApplyInputOrientation(sourceImage);
+        ValidateDimensions(sourceImage, "处理");
         MagickImage? aiImage = null;
         var image = sourceImage;
         if (request.AiBackgroundRemoval.Mode != BackgroundRemovalMode.Disabled)
@@ -50,6 +59,7 @@ public sealed class MagickImageProcessor : IImageProcessor
         {
             ApplyAspectRatio(image, request.AspectRatio, request.Background);
             ApplyResize(image, request.Resize);
+            ValidateDimensions(image, "处理");
 
             var format = request.Output.Format == OutputImageFormat.Original
                 ? ResolveFormat(outputPath)
@@ -169,6 +179,14 @@ public sealed class MagickImageProcessor : IImageProcessor
 
     private static ImageProcessingStageException CreateAiException(
         Exception exception) => AiFailureDiagnostics.CreateException(exception);
+
+    private void ValidateDimensions(
+        MagickImage image,
+        string operation) =>
+        _budget.ValidateDimensions(
+            checked((int)image.Width),
+            checked((int)image.Height),
+            operation);
 
     private static IReadOnlyList<string> BuildCompressionSuggestions(
         OutputImageFormat format,
