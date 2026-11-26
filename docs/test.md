@@ -201,3 +201,66 @@ COMMIT; -- 任一校验/插入/取消失败均 ROLLBACK
 - 本轮临时基线源码及重复构建目录的递归删除被自动审批拒绝（仅返回 `blocked by policy`），已保留在忽略的 `tmp/`、`artifacts/`；不进入提交或推送。未通过其他工具绕过拒绝。
 - 生产 BiRefNet ONNX（932150975 字节）及真实 GGUF 未加载、未下载、未提交；不得把合成遮罩测试当成真实 AI 质量/内存验收。
 - 未执行十万实体文件目录、长期大批处理、低内存异机、所有 DPI/Windows 版本的完整矩阵；普通单元测试或本机安装通过不代表整版正式发布验收。
+
+## 2026-11-26：更新评审后的第二轮内存修复
+
+### 基线、文件与兼容性
+
+- 根据修改时间为 2026-11-26 13:54:55、38579 字节的 `优化点.md` 实施；比较基线为 `6a8851e`，沿用 `perf/low-memory-clean-install`。
+- 编码：`Imaging/EncodedImageData.cs`、`MagickCompressionEncoder.cs`、`MagickImageProcessor.cs`。编码结果拥有临时文件、通过有界缓冲复制并由调用方 Dispose；成功最终编码不再克隆工作图或生成完整 byte[]。JPEG/WebP/PNG 未达标直接返回探测长度，无最终内容；BMP/TIFF 编码一次判断大小后可丢弃。每次搜索复用一个可截断归零的临时流。
+- 验证：源图在完整输出解码前释放；校验同时检查预期长度、尺寸和格式，保留实际完整解码。JPEG/PNG/WebP 截断、同长度坏内容、错误尺寸/格式、取消写入均有回归。
+- AI：`MagickImageProcessor.cs`、`Infrastructure.AI/OnnxBackgroundRemovalEngine.cs`、`LocalAiModelManager.cs`。输入序列化后先释放调用方像素再等待引擎；引擎预处理图释放后才重新读取完整输出图，去除完整原图克隆、逐行数组与张量索引临时分配。安装/导入生成版本 sidecar，Session 身份包含版本；同规范目录状态查询与修改使用相同进程内 usage lease，锁内查询不重入。
+- 预览：`MagickPreviewRenderer.cs`、`App/ViewModels/PreviewViewModel.cs`。JPEG 通过解码尺寸提示采样后转正，保持裁剪/画布/缩放顺序；WPF 按比例选择宽或高限制，最大1400×1000，不放大小图；覆盖12×12000、12000×12、EXIF、小图和边界舍入。弱引用回归验证替换、Clear 后旧 Bitmap 可回收。
+- 文件与批次：`Files/OutputPathResolver.cs`、`FailedItemArchiver.cs`、`Application/Batch/BatchTaskCoordinator.cs`、`Domain/Models/BatchSummary.cs`。预约目录扫描按一分钟节流、最多缓存128个目录，实际冲突继续查磁盘和身份；归档清理失败只记录，不掩盖主异常。摘要增加 `Enumerated`、`IsTotalKnown`；固定1 GiB估算工作预算，24/48 MP保守单 worker，AI/Canvas/单边放大仍为单 worker。
+- 原生边界：`Domain/Options/ImageResourceBudget.cs`、`ImageResourceBudgetConfigurator.cs`、`MagickImageMetadataReader.cs`。线程2、图片列表64、单profile16 MiB。默认直接构造入口初始化一次，显式 Apply 的组合根配置不被反复覆盖。首次自定义预算的原生两轴覆盖默认和自定义最长边，防止 EXIF 旋转前轴检查误拒；更小的实例尺寸预算由本地校验执行。
+- 验证源码与生产文件同职责分层，资源工具在 `tools/ImageToolkit.ResourceProbe/`，日志/JSON/构建与模型合成 fixtures 在忽略的 `artifacts/review-followup/`；没有提交安装包、测试大图或模型。
+- 配置JSON、SQLite schema、输出命名、严格大小目标、无覆盖写入与原子替换语义保持。未涉及 SQL/索引/迁移；回滚使用功能分支提交回退。`EncodedImageData` 为内部使用的公开类型，调用方须改为 Dispose/CopyToAsync，原 Bytes 属性已移除。`BatchSummary` 六参数构造/解构保留，新属性参与 JSON 与 record 相等比较。
+- 取舍：临时文件增加磁盘I/O；AI预处理与结果生成分两次解码；较保守并发降低吞吐。新profile/列表上限会拒绝超预算输入，不能将Magick缓存预算等同进程总内存硬上限。
+
+### 回归、RED/GREEN 与独立审查
+
+- 编码分配回归真实 RED：2560×1600 BMP 最终编码分配 **46,436,864** 托管字节；修复后 **68,784** 字节，内容 **12,288,138** 字节，低于4 MiB的回归阈值。证据：`encoding-allocation-red.log/.trx`、`encoding-stream-green.log/.trx`。
+- 原生列表限制 RED 为 `9223372036854775807`；修复后的编码/处理器/原子写入/预算定向44项通过，随后增加自动缩小和截断格式回归并纳入全量。
+- 预览 RED：JPEG采样1项失败，WPF小图放大/竖图越界2项失败；修复后 renderer14项、ViewModel最初6项通过。最终含旧图回收的 ViewModel **7/7**：`preview-reclamation.log/.trx`。
+- AI RED6失败、31通过，GREEN **43/43**；128×1024合成图预处理托管分配 **17,808,536 → 1,581,952** 字节。证据：`ai-agent-evidence/ai-lifecycle/results/ai-red.trx`、`ai-green-full.trx`。合成验证不代表真实AI验收。
+- 文件/批次 RED分别2项、9项失败；GREEN文件21/21、批协调器41/41、Application55/55。独立审查另外验证8进程预约、150轮取消统计、25组预算与溢出边界，62/62定向通过；记录：`dalton-readonly-review/REVIEW.md`。
+- 独立编码审查验证编码期间取消、编码异常、Dispose后的临时文件清理。发现首次自定义预算被默认原生尺寸上限拦截，进一步发现EXIF旋转前两轴限制；已修复，并用小于2 KiB的13000×1 PNG和原始1×13000旋转JPEG独立进程复现/复测。显式Apply保持严格语义。
+- 原生边界独立复验包含首次大预算、首次小预算、旋转输入及显式严格配置，四个独立进程均退出0，定向测试58/58通过。证据：`native-edge-20261126-144448-600ca7ae/review-result.md`。
+- 额外审查发现并复现基线原有EXIF=7裁剪问题：1583×793 JPEG转正后3:2左侧裁剪应为793×529，原行为仅3×266。根因为转正后虚拟画布偏移仍参与裁剪；在Crop前ResetPage作一行修复。四方向RED为1失败/3通过，修复后四方向及预览18/18通过。证据：`oriented-crop-red.log/.trx`、`oriented-crop-green.log/.trx`；无比例裁剪的资源矩阵不受影响。
+- 最终 `scripts/build.ps1` 成功，**0警告、0错误**；`scripts/test.ps1` **893通过、0失败、5跳过**（Domain4、Application55、Infrastructure492+4跳过、App342+1跳过）。证据：`final-build.log`、`final-test.log`。五项跳过包括生产模型下载、真实助手及语料库专项，未算已验收。
+
+### 同机资源矩阵
+
+独立进程比较相同输入和相同扩展探针，20 ms采样私有内存；每轮自然冷却200 ms、最后另冷却1秒，不强制GC。最大BMP为144000054字节。无取消场景的状态、质量、尺寸、最终字节数、自动缩小/量化标志逐项一致；所有输出完整解码且不超目标，Unmet/取消无输出，输出目录无预约/临时残留。
+
+| 场景 | 轮数/每轮项目 | 基线工作集/私有峰值 MiB | 当前工作集/私有峰值 MiB | 基线→当前实际峰值worker | 每轮均耗时ms 基线→当前 |
+| --- | --- | --- | --- | --- | --- |
+| 12 MP JPEG、8 MiB、禁自动缩小 | 5/1，5 Completed | 191.0 / 147.0 | 150.1 / 90.5 | 1→1 | 1841→1882 |
+| 48 MP JPEG、8 MiB、禁自动缩小 | 5/1，5 Unmet | 569.5 / 438.4 | 456.7 / 294.0 | 1→1 | 4076→3462 |
+| 12 MP JPEG、2 MiB、自动缩小、请求4 | 3/4，12 Completed且缩小 | 459.9 / 406.4 | 257.7 / 211.3 | 4→2 | 5737→9501 |
+| 1 MP PNG、1 MiB、量化、请求2 | 3/2，6 Completed且量化 | 341.3 / 310.9 | 339.0 / 313.6 | 2→2 | 2148→2132 |
+| 1 MP WebP、8 MiB、请求4 | 3/4，12 Completed | 166.1 / 144.2 | 166.3 / 143.6 | 4→4 | 1885→2184 |
+| 12 MP JPEG、100ms取消、请求4 | 1/4，4 Cancelled | 434.3 / 291.9 | 242.4 / 153.4 | 4→2 | 165→114 |
+
+- 自动缩小场景峰值下降同时包含降并发贡献，耗时增加约66%，不能只宣传编码器收益；PNG量化与WebP峰值基本持平，PNG私有峰值略升，不声称全面下降。
+- 48 MP基线五轮结束私有内存约 **66.4→115.9→148.0→132.6→162.9 MiB**；当前约 **17.2→17.4→16.5→18.6→18.0 MiB**，自然冷却后为16.8/16.6/16.6/18.2/18.0。有限五轮未观察到同样持续增长，不等同长期稳定证明。
+- 原始证据：`matrix-f876dd3a60cd4e16b6308064da91cc85/`、`matrix-summary.json`、`matrix-contract-check.json`；重现命令见资源探针README，运行脚本保存在该忽略证据目录。
+- 独立48 MP JPEG预览输入 **96,877,110字节**，连续五次输出1333×1000：基线峰值工作集/私有内存 **296.6/211.8 MiB**，当前 **159.5/55.4 MiB**；平均约1948→945ms。证据：`preview-58a9cfae70974fcdbd3aae4ae21ab865/`。仅JPEG启用解码采样，PNG/TIFF/BMP仍可能完整解码；JPEG采样可能有细微像素差异。
+
+### 最终安装、卸载与安装包交付
+
+- 包含裁剪修复的最终生产代码为 `e2e5f53b6f39ff96fa38645ed17de3b78771bc5f`，通过 `scripts/package.ps1 -VerifyInstallation` 重新生成安装包。日志：`artifacts/review-followup/final-package-with-crop-verification.log`；安装证据：`artifacts/installation-check-7623b1e388244210bc8a2b013c506fcf/result.json`。
+- 实际安装、启动、处理、卸载均通过。安装后的程序处理 JPEG、WebP、PNG、TIFF、BMP，五种结果均完整解码；卸载选择清除用户数据，`KeptUserData=false`。本轮创建的安装目录、应用数据、快捷方式、卸载登记和进程均无残留，安装外部的源文件哨兵保留。
+- 空闲窗口工作集 **125.3 MiB**、私有内存 **64.3 MiB**，仅代表本机该次记录，不作为所有机器的内存保证。
+- 最终安装包为 `artifacts/installer/ImageToolkitSetup.exe`，**89,052,901字节（约84.9 MiB）**；SHA256：`B34E6E10525E6A33E2BFCE043AB809228B9420BB2E3117DA7A2C15CAA467E0D2`。
+- 已复制到用户要求的位置：`D:\专用工具\苏影枢\苏影枢-3.2.0-低内存版-20261126-安装包.exe`，重新计算两份SHA256完全一致。交付回执：`artifacts/review-followup/final-delivery.json`。安装包、测试图及构建证据均不进入Git。
+- 另发现2026-09-03创建、2026-09-09最后修改的历史空目录 `C:\Users\nb-liuxinsheng\AppData\Local\Programs\ImageToolkit` 及其 `zh-Hans` 子目录，递归文件数为0，不是本轮测试安装产生。清理这两层空目录被自动审批拒绝，仅返回 `blocked by policy`；已保留，没有重试或通过其他工具绕过。本轮卸载范围与历史空目录分开记录，不宣称整机没有历史残留。
+- 最终全工作区大文件元数据扫描（含忽略目录）通过，阈值314572800字节；提交和推送继续由 `.githooks` 检查暂存文件及可达Git blob，禁止以编码、压缩或拆分规避。
+
+### 当前限制与后续范围
+
+- 不读取、下载或加载932150975字节的生产BiRefNet ONNX及真实GGUF；真实AI质量、原生Session/中间张量峰值仍未验收。不能用合成输入/遮罩替代。
+- 当前预算是估算，不是实时空闲内存或硬上限；尚未实现OOM后动态降worker。模型锁仅覆盖进程内同规范目录；外部替换若同时保持长度、mtime和版本sidecar，仍无法可靠识别。
+- 本轮无FTS5/归一化列迁移，保持原Unicode包含语义；没有新增软件渲染设置/DPI/远程桌面/异机矩阵。磁盘耗尽、强制结束进程、十万实体文件及长时间运行仍未完成专项。
+- 报告补充的多主体模型切换、交互蒙版和图片3D效果有不同功能契约，保持单独待确认；当前仍是2D处理与静态界面层次，没有新增3D引擎。
+- 之前被自动审批拒绝删除的旧临时基线/重复构建目录继续留在忽略目录，不重试、不换工具绕过，不进入Git。
